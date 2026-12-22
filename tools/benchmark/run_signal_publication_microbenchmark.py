@@ -119,6 +119,18 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def runtime_hashes(root: Path) -> dict[str, str]:
+    """Track the implementation behind the single-file benchmark entry."""
+    patterns = ("userspace/runtime/*.[ch]", "kernel/sched_ext/include/orchestra_abi.h",
+                "kernel/sched_ext/include/orchestra_bridge_abi_v2.h",
+                "kernel/sched_ext/include/orchestra_kernel_v8.h",
+                "kernel/sched_ext/include/orchestra_control_abi.h")
+    return {
+        path.relative_to(root).as_posix(): sha256_file(path)
+        for pattern in patterns for path in sorted(root.glob(pattern))
+    }
+
+
 def write_json(path: Path, value: object) -> None:
     """Write deterministic JSON while rejecting non-finite values."""
 
@@ -805,6 +817,7 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
 
     source_hash_start = sha256_file(source)
     canonical_hash_start = sha256_file(canonical_source)
+    runtime_start = runtime_hashes(repository_root)
     benchmark_start = utc_now()
     provenance: JsonObject = {
         "microbenchmark_schema_id": MICROBENCH_SCHEMA_ID,
@@ -818,6 +831,7 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
         "reader_counts": list(reader_counts),
         "inputs": {
             "microbenchmark_source": {"path": str(source), "sha256": source_hash_start},
+            "runtime_files": runtime_start,
             "canonical_source": {"path": str(canonical_source), "sha256": canonical_hash_start},
         },
         "controls": {
@@ -918,6 +932,7 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
                     validation_issues.append("runner did not preserve stdout")
                 source_hash_after = sha256_file(source)
                 canonical_hash_after = sha256_file(canonical_source)
+                runtime_after = runtime_hashes(repository_root)
                 binary_hash_after = sha256_file(binaries[mode])
                 expected_binary_hash = str(
                     next(
@@ -929,6 +944,7 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
                 hash_stable = (
                     source_hash_after == source_hash_start
                     and canonical_hash_after == canonical_hash_start
+                    and runtime_after == runtime_start
                     and binary_hash_after == expected_binary_hash
                 )
                 included = (
@@ -974,6 +990,7 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
                     "measurement_validation_issues": validation_issues,
                     "source_sha256_after": source_hash_after,
                     "canonical_source_sha256_after": canonical_hash_after,
+                    "runtime_files_changed": runtime_after != runtime_start,
                     "binary_sha256_after": binary_hash_after,
                     "inputs_stable": hash_stable,
                     "included_in_summary": included,
@@ -1026,6 +1043,8 @@ def run_microbenchmark(args: argparse.Namespace) -> int:
         "source_sha256_end": sha256_file(source),
         "canonical_source_sha256_start": canonical_hash_start,
         "canonical_source_sha256_end": sha256_file(canonical_source),
+        "runtime_files_start": runtime_start,
+        "runtime_files_end": runtime_hashes(repository_root),
         "binary_hashes": {
             mode: sha256_file(binary) for mode, binary in binaries.items()
         },

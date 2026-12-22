@@ -29,14 +29,14 @@ cleanup() {
 trap cleanup EXIT
 
 BIN="$TEST_DIR/orchestra_paper_cpu"
-SRC="$REPO_DIR/orchestra_paper_cpu_demo/orchestra_paper_cpu.c"
+RUNTIME="$REPO_DIR/userspace/runtime"
 VALIDATE="$SCRIPT_DIR/validate_paper_cpu_csv.py"
 SCHEMA_V7="orchestra.paper_cpu.metrics/v7"
 PUBLICATION_INTEGRATION_SOURCE="$SCRIPT_DIR/test_signal_publication_integration.c"
 PUBLICATION_INTEGRATION_BIN="$TEST_DIR/test_signal_publication_integration"
 
 gcc -O2 -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-    -Wformat=2 -Werror -o "$BIN" "$SRC" -lm
+    -Wformat=2 -Werror -o "$BIN" "$RUNTIME"/*.c -lm
 
 gcc -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wformat=2 -Werror -o "$PUBLICATION_INTEGRATION_BIN" \
@@ -65,10 +65,32 @@ python3 "$VALIDATE" "$TEST_DIR/baseline.csv" --mode baseline --schema "$SCHEMA_V
 
 timeout --signal=INT --kill-after=2s 10s nice -n 10 "$BIN" \
     --workers 4 --rt-exempt 0 --duration 3 --interval-ms 100 \
-    --calibration 1 --mode orchestra --seed 202 \
+    --calibration 1 --mode orchestra --seed 202 --policy-out "$TEST_DIR/session.bin" \
     >"$TEST_DIR/orchestra.csv" 2>"$TEST_DIR/orchestra.log"
 python3 "$VALIDATE" "$TEST_DIR/orchestra.csv" --mode orchestra --schema "$SCHEMA_V7" \
     --min-rows 25 --max-rows 32
+
+# The reported prefix must identify the validated policy payload. Exercise
+# the real process boundary and the CSV formatter independently of C helpers.
+timeout --signal=INT --kill-after=2s 8s nice -n 10 "$BIN" \
+    --workers 4 --rt-exempt 0 --duration 1 --interval-ms 100 \
+    --calibration 1 --mode orchestra --policy-mode evaluate --seed 203 \
+    --policy-in "$TEST_DIR/session.bin" \
+    >"$TEST_DIR/restore.csv" 2>"$TEST_DIR/restore.log"
+python3 - "$TEST_DIR/session.bin" "$TEST_DIR/restore.csv" <<'PY'
+import csv
+import hashlib
+import sys
+from pathlib import Path
+
+checkpoint = Path(sys.argv[1]).read_bytes()
+prefix = hashlib.sha256(checkpoint[64:-32]).hexdigest()[:16]
+with open(sys.argv[2], newline="", encoding="utf-8") as stream:
+    rows = list(csv.DictReader(stream))
+if not rows or any(row["policy_digest_prefix"] != prefix for row in rows):
+    raise SystemExit("wrong policy digest prefix after restore")
+print("PASS policy restore and CSV digest prefix")
+PY
 
 timeout --signal=INT --kill-after=2s 9s nice -n 10 "$BIN" \
     --workers 4 --rt-exempt 0 --duration 2 --interval-ms 100 \

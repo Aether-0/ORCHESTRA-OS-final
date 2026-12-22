@@ -29,6 +29,7 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     timeout 30s "$FUZZ_TMP_DIR/fuzz_abi_state" 50000
 bash "$TEST_DIR/test_install_paths.sh"
+bash "$TEST_DIR/test_export_scan.sh"
 python3 "$ROOT/tests/unit/test_orchestra_scx_source.py"
 
 bash "$TEST_DIR/test_release_verifier.sh"

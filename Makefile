@@ -2,8 +2,8 @@ CC ?= gcc
 ORCHESTRA_BUILD_DIR ?= /var/tmp/orchestra-os-build-$(shell id -u)
 ORCHESTRA_INCLUDE_DIR := kernel/sched_ext/include
 ORCHESTRA_BRIDGE_DIR := kernel/sched_ext/bridge
-LIBBPF_CFLAGS := $(shell pkg-config --cflags libbpf 2>/dev/null)
-LIBBPF_LIBS := $(shell pkg-config --libs libbpf 2>/dev/null || echo '-lbpf -lelf -lz')
+LIBBPF_CFLAGS ?= $(shell pkg-config --cflags libbpf 2>/dev/null)
+LIBBPF_LIBS ?= $(shell pkg-config --libs libbpf 2>/dev/null || echo '-lbpf -lelf -lz')
 ORCHESTRA_HARDENING_CFLAGS ?= -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE
 ORCHESTRA_HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 
@@ -13,7 +13,7 @@ ORCHESTRA_HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 all: userspace
 
 userspace:
-	$(MAKE) -C orchestra_paper_cpu_demo
+	$(MAKE) -C userspace
 
 bridge:
 	@case "$(ORCHESTRA_BUILD_DIR)" in ""|/) echo "refusing to use the filesystem root as a build directory" >&2; exit 2 ;; /*) ;; *) echo "ORCHESTRA_BUILD_DIR must be absolute" >&2; exit 2 ;; esac
@@ -23,7 +23,7 @@ bridge:
 	$(CC) -O2 -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
 		-Wformat=2 -Werror $(ORCHESTRA_HARDENING_CFLAGS) \
 		-I"$(ORCHESTRA_INCLUDE_DIR)" \
-		"$(ORCHESTRA_BRIDGE_DIR)/orchestra_bridge.c" \
+		"$(ORCHESTRA_BRIDGE_DIR)"/src/*.c \
 		-o "$(ORCHESTRA_BUILD_DIR)/orchestra_bridge" \
 		$(ORCHESTRA_HARDENING_LDFLAGS)
 	@if printf '#include <bpf/libbpf.h>\n' | $(CC) $(LIBBPF_CFLAGS) -E - >/dev/null 2>&1; then \
@@ -39,7 +39,8 @@ bridge:
 	@chmod 0755 "$(ORCHESTRA_BUILD_DIR)/orchestra_bridge"
 	@if [ -e "$(ORCHESTRA_BUILD_DIR)/orchestra_loader" ]; then chmod 0755 "$(ORCHESTRA_BUILD_DIR)/orchestra_loader"; fi
 
-product: userspace bridge
+product:
+	+ORCHESTRA_BUILD_DIR="$(ORCHESTRA_BUILD_DIR)" bash scripts/build.sh --userspace --bridge
 
 package:
 	@bash packaging/build-package.sh \
@@ -48,92 +49,62 @@ package:
 		--output "$${OUTPUT:-/tmp/orchestra-os-packages}" \
 		--build-dir "$${ORCHESTRA_BUILD_DIR:-/var/tmp/orchestra-os-build-$$(id -u)}"
 
-kernel-bpf:
-	ORCHESTRA_BUILD_DIR="$(ORCHESTRA_BUILD_DIR)" \
+.PHONY: kernel-fair kernel-fair-adaptive test-fair fair-report
+kernel-bpf: SERVICE_MODE=baseline
+kernel-fair: SERVICE_MODE=fair
+kernel-fair-adaptive: SERVICE_MODE=adaptive
+kernel-bpf kernel-fair kernel-fair-adaptive:
+	ORCHESTRA_SERVICE_MODE="$(SERVICE_MODE)" ORCHESTRA_BUILD_DIR="$(ORCHESTRA_BUILD_DIR)" \
 		bash kernel/sched_ext/scripts/build_scheduler.sh
 
-check:
-	$(MAKE) -C orchestra_paper_cpu_demo check
-	@if command -v clang >/dev/null 2>&1; then \
-		clang -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-			-Wformat=2 -Werror -fsyntax-only \
-			orchestra_paper_cpu_demo/orchestra_paper_cpu.c; \
-		for publication_mode in 0 1; do \
-			clang -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-				-Wformat=2 -Werror -pthread \
-				-DORCHESTRA_SIGNAL_PUBLICATION_LEGACY=$$publication_mode \
-				-fsyntax-only tools/benchmark/signal_publication_microbenchmark.c; \
-		done; \
-		clang -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-			-Wformat=2 -Werror -fsyntax-only \
+CHECK_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wformat=2 -Werror
+CHECK_SHELL := scripts/orchestra scripts/*.sh packaging/*.sh packaging/openrc/orchestra \
+	examples/*/*.sh benchmarks/*/*.sh kernel/sched_ext/scripts/*.sh tests/*/*.sh
+
+.PHONY: check-c check-scripts check-contracts
+check: check-c check-scripts check-contracts
+
+check-c:
+	$(MAKE) -C userspace check
+	@set -e; for compiler in "$(CC)" $$(command -v clang || true); do \
+		"$$compiler" $(CHECK_FLAGS) -Wmissing-prototypes -fsyntax-only \
+			-I"$(ORCHESTRA_INCLUDE_DIR)" "$(ORCHESTRA_BRIDGE_DIR)"/src/*.c; \
+		"$$compiler" $(CHECK_FLAGS) -fsyntax-only \
+			kernel/sched_ext/scripts/fixed_work.c kernel/sched_ext/orchestra_scx.c \
 			tests/integration/test_signal_publication_integration.c; \
-	fi
-	@for publication_mode in 0 1; do \
-		$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-			-Wformat=2 -Werror -pthread \
-			-DORCHESTRA_SIGNAL_PUBLICATION_LEGACY=$$publication_mode \
-			-fsyntax-only tools/benchmark/signal_publication_microbenchmark.c; \
+		for mode in 0 1; do \
+			"$$compiler" $(CHECK_FLAGS) -fsyntax-only -pthread \
+				-DORCHESTRA_SIGNAL_PUBLICATION_LEGACY=$$mode \
+				tools/benchmark/signal_publication_microbenchmark.c; \
+		done; \
 	done
-	@$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-		-Wformat=2 -Werror -fsyntax-only \
-		tests/integration/test_signal_publication_integration.c
-	@$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-		-Wformat=2 -Werror -Ikernel/sched_ext/include -fsyntax-only \
-		kernel/sched_ext/bridge/orchestra_bridge.c
-	@$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-		-Wformat=2 -Werror -fsyntax-only \
-		kernel/sched_ext/scripts/fixed_work.c
-	@if printf '#include <bpf/libbpf.h>\n' | $(CC) -E - >/dev/null 2>&1; then \
-		$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-			-Wformat=2 -Werror -Ikernel/sched_ext/include -fsyntax-only \
-			kernel/sched_ext/loader/orchestra_loader.c; \
+	@if printf '#include <bpf/libbpf.h>\n' | $(CC) $(LIBBPF_CFLAGS) -E - >/dev/null 2>&1; then \
+		set -e; for mode in 0 1 2; do \
+			$(CC) $(CHECK_FLAGS) $(LIBBPF_CFLAGS) -I"$(ORCHESTRA_INCLUDE_DIR)" \
+				-DORCHESTRA_FAIR=$$mode -fsyntax-only kernel/sched_ext/loader/orchestra_loader.c; \
+		done; \
 	fi
-	@$(CC) -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-		-Wformat=2 -Werror -fsyntax-only kernel/sched_ext/orchestra_scx.c
+
+check-scripts:
+	@set -e; for script in $(CHECK_SHELL); do bash -n "$$script"; done
 	@PYTHONPYCACHEPREFIX=/tmp/orchestra-os-check-pyc \
-		python3 -m py_compile \
-		tools/benchmark/run_paper_cpu_benchmark.py \
-		tools/benchmark/run_signal_publication_microbenchmark.py \
-		tools/plotting/plot_paper_cpu_smoke.py \
-		tools/plotting/plot_release_readiness.py \
-		tools/testing/capture_test_run.py \
-		tools/testing/index_test_artifacts.py \
-		tests/integration/validate_paper_cpu_csv.py \
-		tests/integration/test_validate_paper_cpu_csv.py \
-		tests/unit/test_benchmark_validator.py \
-		tests/unit/test_signal_publication_microbenchmark_runner.py
-	@python3 -m json.tool experiments/manifests/paper_cpu_smoke_v1.json >/dev/null
-	@python3 -m json.tool experiments/schemas/paper_cpu_metrics_v2.json >/dev/null
-	@python3 -m json.tool experiments/schemas/paper_cpu_metrics_v3.json >/dev/null
-	@python3 -m json.tool experiments/schemas/paper_cpu_metrics_v4.json >/dev/null
-	@python3 -m json.tool experiments/schemas/paper_cpu_metrics_v7.json >/dev/null
-	@python3 -m json.tool experiments/manifests/paper_cpu_exploratory_v3.json >/dev/null
-	@python3 -m json.tool experiments/manifests/paper_cpu_exploratory_v4.json >/dev/null
-	@bash -n tests/unit/run.sh tests/integration/run.sh \
-		tests/security/run.sh tests/security/test_install_paths.sh \
-		tests/security/test_artifact_bundle.sh \
-		tests/security/test_release_verifier.sh \
-		benchmarks/real-machine/benchmark_suite.sh \
-		benchmarks/real-machine/full_compare.sh \
-		benchmarks/real-machine/sanity_check.sh \
-		benchmarks/real-machine/stress_suite.sh \
-		benchmarks/stage9/benchmark_compare.sh \
-		kernel/sched_ext/scripts/build_scheduler.sh \
-		kernel/sched_ext/scripts/verify_ownership.sh \
-		kernel/sched_ext/scripts/reproduce_runtime.sh \
-		kernel/sched_ext/scripts/validate_runtime.sh
-	@bash -n scripts/*.sh examples/*/*.sh
-	@bash -n packaging/*.sh packaging/openrc/orchestra
-	@PYTHONPYCACHEPREFIX=/tmp/orchestra-os-check-pyc \
-		python3 -m py_compile scripts/*.py
-	@for config_file in config/examples/*.json; do \
-		python3 -m json.tool "$$config_file" >/dev/null; \
-	done
-	@python3 scripts/check-doc-links.py
-	@scripts/security-scan.sh
+		python3 -m py_compile scripts/*.py tools/*/*.py tests/*/*.py benchmarks/*/*.py
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck tests/unit/run.sh tests/integration/run.sh; \
 	fi
+
+check-contracts:
+	@set -e; for file in experiments/manifests/*.json experiments/schemas/*.json \
+		config/examples/*.json; do python3 -m json.tool "$$file" >/dev/null; done
+	@python3 tests/unit/test_module_boundaries.py
+	@python3 scripts/check-doc-links.py
+	@scripts/security-scan.sh
+
+fair-report:
+	@bash tests/unit/run_fair.sh --report
+
+test-fair:
+	@bash tests/unit/run_fair.sh
 
 test-unit:
 	./tests/unit/run.sh
@@ -147,7 +118,7 @@ security-test:
 test: check test-unit test-integration security-test
 
 clean:
-	$(MAKE) -C orchestra_paper_cpu_demo clean
+	$(MAKE) -C userspace clean
 
 clean-product:
 	@case "$(ORCHESTRA_BUILD_DIR)" in \

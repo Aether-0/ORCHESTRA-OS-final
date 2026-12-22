@@ -1,11 +1,43 @@
 #!/usr/bin/env python3
 """Source-level regressions for safety properties that need runtime proof later."""
+import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def implementation(path: Path) -> str:
+    """Inspect only reachable implementation units, in their composition order.
+
+    Source assertions complement compiled tests. Keep library headers outside
+    each search so a disconnected definition cannot satisfy a callback check.
+    """
+    seen = set()
+
+    def expand(current: Path) -> str:
+        current = current.resolve()
+        current.relative_to(ROOT)
+        if current in seen:
+            return ""
+        seen.add(current)
+
+        def replace(match: re.Match) -> str:
+            name = match.group(1)
+            if name == "orchestra_map_schema.h":
+                return expand(ROOT / "kernel/sched_ext/include" / name)
+            if (name.endswith((".c", ".bpf.h", ".def")) or
+                    (current.parent.name in ("src", "runtime") and "/" not in name)):
+                return expand(current.parent / name)
+            return match.group(0)
+
+        return re.sub(r'^#include "([^"]+)"', replace, current.read_text(), flags=re.M)
+
+    return expand(path)
+
+
 ACCOUNTING = (ROOT / "kernel/sched_ext/include/orchestra_task_accounting.h").read_text()
-BPF = (ROOT / "kernel/sched_ext/bpf/orchestra_sched.bpf.c").read_text()
+BPF = implementation(ROOT / "kernel/sched_ext/bpf/orchestra_sched.bpf.c")
 COMPAT_BPF = (ROOT / "kernel/sched_ext/orchestra_scx.bpf.c").read_text()
 HISTORICAL_BPF = (ROOT / "kernel/sched_ext/orchestra_scx_stage7.bpf.c").read_text()
 ABI = (ROOT / "kernel/sched_ext/include/orchestra_bridge_abi_v2.h").read_text()
@@ -14,12 +46,12 @@ KERNEL_V8 = (ROOT / "kernel/sched_ext/include/orchestra_kernel_v8.h").read_text(
 CONTROL_V10 = (ROOT / "kernel/sched_ext/include/orchestra_control_abi.h").read_text()
 COORD_V10 = (ROOT / "kernel/sched_ext/include/orchestra_coordination.h").read_text()
 CONTROLLER_V10 = (ROOT / "kernel/sched_ext/include/orchestra_controller.h").read_text()
-BRIDGE = (ROOT / "kernel/sched_ext/bridge/orchestra_bridge.c").read_text()
-LOADER = (ROOT / "kernel/sched_ext/loader/orchestra_loader.c").read_text()
+BRIDGE = implementation(ROOT / "kernel/sched_ext/bridge/orchestra_bridge.c")
+LOADER = implementation(ROOT / "kernel/sched_ext/loader/orchestra_loader.c")
 POLICY = (ROOT / "scripts/policy_load.py").read_text()
 PATH_SAFETY = (ROOT / "scripts/path_safety.sh").read_text()
 LEGACY_LOADER = (ROOT / "kernel/sched_ext/orchestra_scx.c").read_text()
-ENGINE = (ROOT / "orchestra_paper_cpu_demo/orchestra_paper_cpu.c").read_text()
+ENGINE = implementation(ROOT / "orchestra_paper_cpu_demo/orchestra_paper_cpu.c")
 CLI = (ROOT / "scripts/orchestra").read_text()
 INSTALL = (ROOT / "scripts/install.sh").read_text()
 UNINSTALL = (ROOT / "scripts/uninstall.sh").read_text()
@@ -159,9 +191,14 @@ def main() -> None:
             "decisions and dispatch must remain separate from effective execution")
     migrate = executor[executor.index("case ORCHESTRA_ACTION_MIGRATE:"):]
     valid_migrate = migrate[migrate.index("tel_inc(&tel->migrate_accepted_count)"):]
-    require(valid_migrate.index("migrate_accepted_count") <
-            valid_migrate.index("SCX_DSQ_LOCAL_ON | dir->target_cpu") <
-            valid_migrate.index("record_dispatched("),
+    accepted, branches = valid_migrate.split("#if ORCHESTRA_FAIR", 1)
+    fair_branch, legacy_branch = branches.split("#else", 1)
+    require("migrate_accepted_count" in accepted and
+            "record_dispatched(" not in accepted and
+            fair_branch.index("fair_insert(") < fair_branch.index("record_dispatched(") and
+            "SCX_DSQ_LOCAL" not in fair_branch and
+            legacy_branch.index("SCX_DSQ_LOCAL_ON | dir->target_cpu") <
+            legacy_branch.index("record_dispatched("),
             "validated MIGRATE must retain accepted/inserted/dispatched ordering")
     rejected_migrate = migrate[:migrate.index("tel_inc(&tel->migrate_accepted_count)")]
     require("invalid_cpu_count" in rejected_migrate and
@@ -228,7 +265,9 @@ def main() -> None:
             "generation may initialize only at a new scheduler epoch")
     require("bpf_map_get_next_id" not in BRIDGE,
             "global prefix map discovery must not return")
-    require("info.value_size != spec->value_size" in BRIDGE,
+    require("orchestra_map_info_matches(&info, spec)" in BRIDGE and
+            "orchestra_map_info_matches(&info, spec)" in LOADER and
+            "info->value_size == spec->value_size" in BRIDGE,
             "bridge map schema validation must remain exact")
     require("struct orchestra_task_identity target_identity" in BRIDGE and
             "memcmp(&next, &target_identity, sizeof(next)) == 0" in BRIDGE,

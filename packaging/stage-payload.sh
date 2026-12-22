@@ -54,7 +54,7 @@ tar -C "$ROOT" \
 chmod 0755 "$PAYLOAD"
 
 install -m 0755 "$ROOT/scripts/orchestra" "$STAGE/usr/bin/orchestra"
-install -m 0755 "$ROOT/orchestra_paper_cpu_demo/orchestra_paper_cpu" \
+install -m 0755 "$BUILD_DIR/orchestra_paper_cpu" \
     "$PAYLOAD/orchestra_paper_cpu_demo/orchestra_paper_cpu"
 
 for artifact in orchestra_bridge orchestra_loader; do

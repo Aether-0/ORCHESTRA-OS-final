@@ -48,6 +48,17 @@ require_file() {
     [ -f "$1" ] || blocked "MISSING_INPUT:$1"
 }
 
+case "${ORCHESTRA_SERVICE_MODE:-baseline}" in
+    baseline) fair=0 ;;
+    fair) fair=1 ;;
+    adaptive) fair=2 ;;
+    *) blocked "UNKNOWN_SERVICE_MODE" ;;
+esac
+if [ "$fair" != 0 ]; then
+    # Isolate both experiments even when callers reuse the parent build dir.
+    BUILD_DIR="$BUILD_DIR/v2-$ORCHESTRA_SERVICE_MODE"
+fi
+
 require_command clang
 require_command cc
 require_command bpftool
@@ -134,6 +145,7 @@ echo "bpf_uapi=$BPF_UAPI"
 echo "bpf_doc=$BPF_DOC"
 echo "bpf_helper_defs=$HELPER_DEFS"
 echo "bpf_source=$BPF_SOURCE"
+echo "service_mode=${ORCHESTRA_SERVICE_MODE:-baseline}"
 echo "architecture=$(uname -m)"
 
 VMLINUX_H="$BUILD_DIR/vmlinux.h"
@@ -175,7 +187,7 @@ if [ -n "$KERNEL_ARCH_INCLUDE" ]; then
 fi
 
 echo "Building $BPF_OBJECT"
-clang -O2 -target bpf -g -nostdinc -D__BPF__ \
+clang -O2 -target bpf -g -nostdinc -D__BPF__ -DORCHESTRA_FAIR="$fair" \
     "${BPF_INCLUDES[@]}" \
     -Wno-missing-declarations -Wno-visibility \
     -Wno-address-of-packed-member \
@@ -186,7 +198,7 @@ echo "Building $BRIDGE"
 cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wformat=2 -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE \
     -I"$REPO_ROOT/kernel/sched_ext/include" \
-    "$REPO_ROOT/kernel/sched_ext/bridge/orchestra_bridge.c" \
+    "$REPO_ROOT/kernel/sched_ext/bridge"/src/*.c \
     -o "$BRIDGE" -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 
 echo "Building $LOADER"
@@ -219,7 +231,7 @@ echo "libbpf_link=$LIBBPF_SONAME"
 cc -O2 -std=c11 -Wall -Wextra -Wpedantic \
     -Wconversion -Wshadow -Wformat=2 -Werror \
     -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE \
-    "${LIBBPF_DEFINES[@]}" \
+    -DORCHESTRA_FAIR="$fair" "${LIBBPF_DEFINES[@]}" \
     "${LIBBPF_INCLUDES[@]}" \
     -I"$REPO_ROOT/kernel/sched_ext/include" \
     "$REPO_ROOT/kernel/sched_ext/loader/orchestra_loader.c" \
@@ -246,6 +258,7 @@ chmod 0644 "$BUILD_DIR/orchestra_scx_stage7.bpf.o"
     echo "running_kernel=$RUNNING_KERNEL"
     echo "source_version=$SOURCE_VERSION"
     echo "kernel_source=$KSRC"
+    echo "service_mode=${ORCHESTRA_SERVICE_MODE:-baseline}"
     echo "bpf_uapi=$BPF_UAPI"
     echo "bpf_uapi_sha256=$(sha256sum "$BPF_UAPI" | awk '{print $1}')"
     echo "bpf_doc=$BPF_DOC"
