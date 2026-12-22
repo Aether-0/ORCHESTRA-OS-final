@@ -15,6 +15,13 @@
 
 #include "orchestra_map_schema.h"
 
+#ifndef ORCHESTRA_FAIR
+#define ORCHESTRA_FAIR 0
+#endif
+#if ORCHESTRA_FAIR < 0 || ORCHESTRA_FAIR > 2
+#error "Unknown ORCHESTRA service mode"
+#endif
+
 #define PIN_DIR BRIDGE_PIN_DIR
 #define LINK_PATH PIN_DIR "/orchestra_sched"
 #define SCHED_EXT_STATE_PATH "/sys/kernel/sched_ext/state"
@@ -287,6 +294,18 @@ static void unlink_created(size_t count)
     }
 }
 
+/* A fair object cannot be loaded by the ordinary loader or by the other
+ * experimental variant. Check before bpf_object__load or any map pin. */
+static bool service_matches(const struct bpf_object *obj)
+{
+    bool base = bpf_object__find_map_by_name(obj, "orch_fair_base") != NULL;
+    bool adapt = bpf_object__find_map_by_name(obj, "orch_fair_adapt") != NULL;
+    bool task = bpf_object__find_map_by_name(obj, "orch_fair_task") != NULL;
+    bool stats = bpf_object__find_map_by_name(obj, "orch_fair_cpu") != NULL;
+    return base == (ORCHESTRA_FAIR == 1) && adapt == (ORCHESTRA_FAIR == 2) &&
+           task == (ORCHESTRA_FAIR != 0) && stats == (ORCHESTRA_FAIR != 0);
+}
+
 static int load_scheduler(const char *object_path)
 {
     struct bpf_object *object = NULL;
@@ -313,6 +332,16 @@ static int load_scheduler(const char *object_path)
         object = NULL;
         goto out;
     }
+    if (!service_matches(object)) {
+        fprintf(stderr, "incompatible scheduler service mode (loader=%d)\n",
+                ORCHESTRA_FAIR);
+        err = -EPROTO;
+        goto out;
+    }
+#if ORCHESTRA_FAIR
+    fprintf(stderr, "experimental service mode %d, full switch, no cgroup CPU controls\n",
+            ORCHESTRA_FAIR);
+#endif
     for (size_t i = 0; i < sizeof(map_specs) / sizeof(map_specs[0]); i++) {
         map = bpf_object__find_map_by_name(object, map_specs[i].name);
         if (!map || !map_schema_matches(map, &map_specs[i])) {
@@ -466,12 +495,29 @@ int main(int argc, char **argv)
 {
     int err;
 
+    if (argc == 2 && strcmp(argv[1], "--capabilities") == 0) {
+        /* Build contract only. Never imply a running kernel or active ops. */
+        static const char *const modes[] = { "baseline", "fair", "adaptive" };
+        printf("{\"service_mode\":\"%s\",\"full_switch\":true,"
+               "\"task_weights\":%s,\"adaptive_actions\":%s,"
+               "\"cgroup_weight\":false,\"cgroup_max\":false,"
+               "\"cgroup_min\":false,\"live_probe\":false}\n",
+               modes[ORCHESTRA_FAIR], ORCHESTRA_FAIR ? "true" : "false",
+               ORCHESTRA_FAIR == 1 ? "false" : "true");
+        return 0;
+    }
+    if (argc == 4 && strcmp(argv[1], "--load") == 0 &&
+        strcmp(argv[3], "--require-cgroup-cpu") == 0) {
+        /* Fail before the pin directory is created or any object is opened. */
+        fprintf(stderr, "required cgroup CPU controls are unsupported\n");
+        return 1;
+    }
     if (argc == 3 && strcmp(argv[1], "--load") == 0)
         err = load_scheduler(argv[2]);
     else if (argc == 2 && strcmp(argv[1], "--unload") == 0)
         err = unload_scheduler();
     else {
-        fprintf(stderr, "usage: %s --load BPF_OBJECT | --unload\n", argv[0]);
+        fprintf(stderr, "usage: %s --load BPF_OBJECT [--require-cgroup-cpu] | --unload | --capabilities\n", argv[0]);
         return 2;
     }
     if (err) {

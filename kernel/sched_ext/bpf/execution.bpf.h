@@ -21,6 +21,10 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     int migrate_target = 0;
     int migrate_other = 0;
 
+#if ORCHESTRA_FAIR
+    /* Also account ordinary tasks outside the admission maps. */
+    fair_running(p, now);
+#endif
     if (tel)
         tel_inc(&tel->running_count);
     if (!state || !task_tel)
@@ -53,6 +57,14 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
         bpf_spin_unlock(&diag->lock);
     }
     bpf_spin_lock(&state->lock);
+#if ORCHESTRA_FAIR
+    if (action == ORCHESTRA_ACTION_THROTTLE && eligible_ns &&
+        now >= eligible_ns) {
+        state->period_start_ns = now;
+        state->runtime_used_ns = 0;
+        state->eligible_ns = 0;
+    }
+#endif
     state->running_since_ns = now;
     state->flags |= BRIDGE_TASK_F_RUNNING;
     bpf_spin_unlock(&state->lock);
@@ -109,6 +121,9 @@ void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
     uint64_t delta = 0;
     uint64_t running_since = 0;
 
+#if ORCHESTRA_FAIR
+    fair_stopping(p);
+#endif
     if (tel)
         tel_inc(&tel->stopping_count);
     if (!state)

@@ -139,7 +139,11 @@ static ORCHESTRA_NOINLINE int orchestra_read_runtime_state(
 
     uint32_t signal_reason = BRIDGE_FALLBACK_SIGNAL_STALE;
     uint64_t now = bpf_ktime_get_ns();
+#if ORCHESTRA_FAIR
+    int32_t queued = scx_bpf_dsq_nr_queued(ORCH_FAIR_DSQ);
+#else
     int32_t queued = scx_bpf_dsq_nr_queued(SCX_DSQ_GLOBAL);
+#endif
     int signal_present;
     int controller_present;
     int native_summary;

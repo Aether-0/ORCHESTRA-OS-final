@@ -13,11 +13,18 @@
  *     lifetime identity (TGID, TID, start_boottime);
  *   - SLEEP and exhausted THROTTLE budgets enter a deadline-ordered DSQ which
  *     is drained by a bounded timer callback;
- *   - YIELD enters the shared global queue tail;
+ *   - baseline YIELD enters the global queue tail, fair YIELD uses a bounded key offset;
  *   - MIGRATE is accepted only for a currently online, affinity-allowed CPU;
  *   - task/outcome records carry identity, generation, action and CPUs.
  */
 #include <scx/common.bpf.h>
+/* 0 = baseline, 1 = fair-only, 2 = fair with adaptive actions. */
+#ifndef ORCHESTRA_FAIR
+#define ORCHESTRA_FAIR 0
+#endif
+#if ORCHESTRA_FAIR < 0 || ORCHESTRA_FAIR > 2
+#error "Unknown ORCHESTRA service mode"
+#endif
 #include "../include/orchestra_bridge_abi_v2.h"
 #include "../include/orchestra_task_accounting.h"
 
@@ -33,6 +40,7 @@
 #undef SCX_DSQ_FLAG_BUILTIN
 #undef SCX_KICK_IDLE
 #undef SCX_ENQ_HEAD
+#undef SCX_ENQ_WAKEUP
 
 char _license[] SEC("license") = "GPL";
 
@@ -65,9 +73,10 @@ char _license[] SEC("license") = "GPL";
 #include "../include/orchestra_controller.h"
 
 /* BPF stages are composed in dependency order into a single object.
- * No cross-object calls or extra maps are introduced by these boundaries. */
+ * Fair builds also provide three private maps outside the pin catalogue. */
 #include "state.bpf.h"
 #include "admission.bpf.h"
+#include "fair.bpf.h"
 #include "runtime.bpf.h"
 #include "policy.bpf.h"
 #include "decision.bpf.h"
@@ -96,6 +105,13 @@ void BPF_STRUCT_OPS(orchestra_sched_enqueue, struct task_struct *p,
 
     if (tel)
         tel_inc(&tel->enqueue_callback_count);
+#if ORCHESTRA_FAIR
+    fair_prepare(p, enq_flags);
+#if ORCHESTRA_FAIR == 1
+    dispatch_run(p, enq_flags, 0, -1);
+    return;
+#endif
+#endif
     uint32_t scratch_key = 0;
     struct orchestra_decision_work *work =
         bpf_map_lookup_elem(&orch_dec_work, &scratch_key);
@@ -128,6 +144,9 @@ void BPF_STRUCT_OPS(orchestra_sched_dispatch, s32 cpu,
                 orchestra_flush_observation();
         }
     }
+#if ORCHESTRA_FAIR
+    scx_bpf_dsq_move_to_local(ORCH_FAIR_DSQ);
+#else
     /*
      * The core consumes SCX_DSQ_GLOBAL before invoking dispatch().
      * scx_bpf_consume() accepts only user-created non-local DSQs; passing
@@ -135,13 +154,23 @@ void BPF_STRUCT_OPS(orchestra_sched_dispatch, s32 cpu,
      * the scheduler.  Deferred work is promoted by deferred_timerfn(), so
      * there is no custom DSQ for this callback to consume.
      */
+#endif
     (void)cpu;
     (void)prev;
 }
 
 #include "execution.bpf.h"
 
+#if ORCHESTRA_FAIR
+#define ORCH_FAIR_CALLBACKS \
+    .init_task = (void *)orchestra_fair_init_task, \
+    .set_weight = (void *)orchestra_fair_weight,
+#else
+#define ORCH_FAIR_CALLBACKS
+#endif
+
 SCX_OPS_DEFINE(orchestra_sched_ops,
+    ORCH_FAIR_CALLBACKS
     .select_cpu = (void *)orchestra_sched_select_cpu,
     .enqueue = (void *)orchestra_sched_enqueue,
     .dispatch = (void *)orchestra_sched_dispatch,

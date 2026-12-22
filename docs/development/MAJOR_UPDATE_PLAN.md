@@ -1,6 +1,9 @@
 # Major scheduler update: fair service with bounded adaptation
 
-Status: proposed design, not implemented or experimentally validated.
+The [fair service prototype](../architecture/FAIR_SERVICE.md) implements
+the first task-level queue and selected adaptation guards. Its deterministic
+tests include an offline model for hierarchical service. The M1 dedicated-host
+exit criteria and the subsequent release gates remain open.
 Basis: source revision `26eff36` and Linux 7.1 sched_ext documentation.
 Proposed target: v2.0.0-alpha, then release candidates after the gates below.
 Versioning is provisional: a major version is appropriate if scheduling

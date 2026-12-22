@@ -93,8 +93,13 @@ static __always_inline void dispatch_run(struct task_struct *p,
 {
     struct bridge_telemetry *tel = global_tel();
 
+#if ORCHESTRA_FAIR
+    (void)direct_local;
+    fair_insert(p, enq_flags, BRIDGE_SLICE_RUN_NS, 0);
+#else
     orchestra_dsq_insert(p, direct_local ? SCX_DSQ_LOCAL : SCX_DSQ_GLOBAL,
                          BRIDGE_SLICE_RUN_NS, enq_flags);
+#endif
     if (tel)
         tel_inc(&tel->run_dispatched_count);
     (void)cpu;
@@ -107,8 +112,15 @@ static __always_inline int defer_task(
 {
     struct bridge_telemetry *tel = global_tel();
 
-    if (!state || eligible_ns <= bpf_ktime_get_ns())
+    (void)id;
+    if (!state || eligible_ns <= bpf_ktime_get_ns()) {
+#if ORCHESTRA_FAIR
+        struct orch_service *s = fair_state(p);
+        if (s)
+            s->defer_until = 0;
+#endif
         return 0;
+    }
     bpf_spin_lock(&state->lock);
     state->generation = generation;
     state->action = action;
@@ -135,6 +147,11 @@ static __always_inline void orchestra_execute_action(
     uint64_t now = bpf_ktime_get_ns();
     uint64_t slice;
 
+#if ORCHESTRA_FAIR
+    /* No admitted or fallback action may bypass the shared priority queue. */
+    direct_local = 0;
+    direct_insert = 0;
+#endif
     if (tel)
         tel_inc(&tel->placement_count);
     if (tel && direct_insert)
@@ -180,8 +197,12 @@ static __always_inline void orchestra_execute_action(
 
     switch (dir->action) {
     case ORCHESTRA_ACTION_RUN:
+#if ORCHESTRA_FAIR
+        fair_insert(p, enq_flags, slice, 0);
+#else
         orchestra_dsq_insert(p, direct_local ? SCX_DSQ_LOCAL : SCX_DSQ_GLOBAL,
                              slice, enq_flags);
+#endif
         if (tel)
             tel_inc(&tel->run_dispatched_count);
         bpf_spin_lock(&state->lock);
@@ -193,10 +214,14 @@ static __always_inline void orchestra_execute_action(
         return;
 
     case ORCHESTRA_ACTION_YIELD:
+#if ORCHESTRA_FAIR
+        fair_insert(p, enq_flags, BRIDGE_SLICE_MIN_NS, 1);
+#else
         /* Queue-tail relinquish with the minimum legal opportunity.  A lone
          * task remains work-conserving, while peers get priority over it. */
         orchestra_dsq_insert(p, SCX_DSQ_GLOBAL, BRIDGE_SLICE_MIN_NS,
                              enq_flags & ~SCX_ENQ_HEAD);
+#endif
         if (tel)
             tel_inc(&tel->yield_dispatched_count);
         bpf_spin_lock(&state->lock);
@@ -217,6 +242,10 @@ static __always_inline void orchestra_execute_action(
                           -1, dir->migration_outcome);
             return;
         }
+#if ORCHESTRA_FAIR
+        if (!fair_reserve(p, dir->not_before_ns, slice))
+            goto service_guard;
+#endif
         if (tel) {
             tel_inc(&tel->sleep_accepted_count);
             tel_inc(&tel->sleep_deferred_count);
@@ -262,19 +291,23 @@ static __always_inline void orchestra_execute_action(
         bpf_spin_unlock(&state->lock);
         if (remaining >= budget) {
             bpf_spin_lock(&state->lock);
+            elapsed = state->period_start_ns + period;
+            bpf_spin_unlock(&state->lock);
+#if ORCHESTRA_FAIR
+            if (!fair_reserve(p, elapsed, slice < budget ? slice : budget))
+                goto service_guard;
+#endif
+            bpf_spin_lock(&state->lock);
             state->flags |= BRIDGE_TASK_F_THROTTLED;
             bpf_spin_unlock(&state->lock);
             if (tel)
                 tel_inc(&tel->throttle_deferred_count);
-            bpf_spin_lock(&state->lock);
-            elapsed = state->period_start_ns + period;
-            bpf_spin_unlock(&state->lock);
             if (!defer_task(p, &id, state,
                             elapsed,
                             dir->generation, dir->action, enq_flags)) {
                 sync_task_state_for_action(state, dir->generation,
-                                       ORCHESTRA_ACTION_RUN, ORCHESTRA_CPU_ANY, now);
-            record_fallback(&id, BRIDGE_FALLBACK_MAP_ERROR, 1);
+                                           ORCHESTRA_ACTION_RUN, ORCHESTRA_CPU_ANY, now);
+                record_fallback(&id, BRIDGE_FALLBACK_MAP_ERROR, 1);
                 dispatch_run(p, enq_flags, direct_local, selected_cpu);
                 record_dispatched(&id, dir->generation, ORCHESTRA_ACTION_RUN,
                           -1, dir->migration_outcome);
@@ -286,8 +319,12 @@ static __always_inline void orchestra_execute_action(
         remaining = budget - remaining;
         if (slice > remaining)
             slice = remaining;
+#if ORCHESTRA_FAIR
+        fair_insert(p, enq_flags, slice, 0);
+#else
         orchestra_dsq_insert(p, direct_local ? SCX_DSQ_LOCAL : SCX_DSQ_GLOBAL,
                              slice, enq_flags);
+#endif
         bpf_spin_lock(&state->lock);
         state->dispatched_cpu = direct_local ? (uint32_t)selected_cpu : ORCHESTRA_CPU_ANY;
         bpf_spin_unlock(&state->lock);
@@ -313,6 +350,19 @@ static __always_inline void orchestra_execute_action(
         }
         if (tel)
             tel_inc(&tel->migrate_accepted_count);
+#if ORCHESTRA_FAIR
+        /* A validated idle kick expresses preference, never entitlement. */
+        fair_insert(p, enq_flags, slice, 0);
+        scx_bpf_kick_cpu((int32_t)dir->target_cpu, SCX_KICK_IDLE);
+        bpf_spin_lock(&state->lock);
+        state->dispatched_cpu = ORCHESTRA_CPU_ANY;
+        bpf_spin_unlock(&state->lock);
+        if (tel)
+            tel_inc(&tel->migrate_dispatched_count);
+        record_dispatched(&id, dir->generation, dir->action, -1,
+                          dir->migration_outcome);
+        return;
+#else
         /* select_cpu pairs SCX_DSQ_LOCAL with its returned target.  Normal
          * re-enqueues have no returned CPU, so use the explicit LOCAL_ON DSQ
          * after repeating the online/affinity check above. */
@@ -338,6 +388,7 @@ static __always_inline void orchestra_execute_action(
         record_dispatched(&id, dir->generation, dir->action, selected_cpu,
                           dir->migration_outcome);
         return;
+#endif
 
     default:
         if (tel)
@@ -348,6 +399,15 @@ static __always_inline void orchestra_execute_action(
                           -1, dir->migration_outcome);
         return;
     }
+#if ORCHESTRA_FAIR
+service_guard:
+    sync_task_state_for_action(state, dir->generation, ORCHESTRA_ACTION_RUN,
+                               ORCHESTRA_CPU_ANY, now);
+    record_fallback(&id, BRIDGE_FALLBACK_PROGRESS_GUARD, 1);
+    dispatch_run(p, enq_flags, 0, -1);
+    record_dispatched(&id, dir->generation, ORCHESTRA_ACTION_RUN, -1,
+                      dir->migration_outcome);
+#endif
 }
 
 #endif

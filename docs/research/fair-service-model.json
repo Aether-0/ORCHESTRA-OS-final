@@ -1,0 +1,298 @@
+{
+    "kind": "deterministic-single-cpu-model",
+    "kernel_run": false,
+    "dispatches_per_case": 60000,
+    "cases": [
+        {
+            "case": "equal",
+            "adaptive": false,
+            "elapsed_ns": 150000000000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 50000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 10000000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 50000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 10000000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 50000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 10000000
+                }
+            ],
+            "normalized_jain": 1.0,
+            "max_relative_error": 0.0
+        },
+        {
+            "case": "weighted",
+            "adaptive": false,
+            "elapsed_ns": 110527500000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 15790000000,
+                    "target": 0.142857143,
+                    "share": 0.142860374,
+                    "max_gap_ns": 30000000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 31580000000,
+                    "target": 0.285714286,
+                    "share": 0.285720748,
+                    "max_gap_ns": 15000000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 63157500000,
+                    "target": 0.571428571,
+                    "share": 0.571418878,
+                    "max_gap_ns": 10000000
+                }
+            ],
+            "normalized_jain": 0.9999999997,
+            "max_relative_error": 2.2619e-05
+        },
+        {
+            "case": "reweighted",
+            "adaptive": false,
+            "elapsed_ns": 210000000000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 120000000000,
+                    "target": 0.571428571,
+                    "share": 0.571428571,
+                    "max_gap_ns": 6250000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 60000000000,
+                    "target": 0.285714286,
+                    "share": 0.285714286,
+                    "max_gap_ns": 12500000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 30000000000,
+                    "target": 0.142857143,
+                    "share": 0.142857143,
+                    "max_gap_ns": 10000000
+                }
+            ],
+            "normalized_jain": 1.0,
+            "max_relative_error": 0.0
+        },
+        {
+            "case": "equal",
+            "adaptive": true,
+            "elapsed_ns": 120000000000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 40000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 8000000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 40000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 8000000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 40000000000,
+                    "target": 0.333333333,
+                    "share": 0.333333333,
+                    "max_gap_ns": 8000000
+                }
+            ],
+            "normalized_jain": 1.0,
+            "max_relative_error": 0.0
+        },
+        {
+            "case": "weighted",
+            "adaptive": true,
+            "elapsed_ns": 88422000000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 12632000000,
+                    "target": 0.142857143,
+                    "share": 0.142860374,
+                    "max_gap_ns": 24000000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 25264000000,
+                    "target": 0.285714286,
+                    "share": 0.285720748,
+                    "max_gap_ns": 12000000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 50526000000,
+                    "target": 0.571428571,
+                    "share": 0.571418878,
+                    "max_gap_ns": 8000000
+                }
+            ],
+            "normalized_jain": 0.9999999997,
+            "max_relative_error": 2.2619e-05
+        },
+        {
+            "case": "reweighted",
+            "adaptive": true,
+            "elapsed_ns": 168000000000,
+            "tasks": [
+                {
+                    "id": 1,
+                    "service_ns": 96000000000,
+                    "target": 0.571428571,
+                    "share": 0.571428571,
+                    "max_gap_ns": 5000000
+                },
+                {
+                    "id": 2,
+                    "service_ns": 48000000000,
+                    "target": 0.285714286,
+                    "share": 0.285714286,
+                    "max_gap_ns": 10000000
+                },
+                {
+                    "id": 3,
+                    "service_ns": 24000000000,
+                    "target": 0.142857143,
+                    "share": 0.142857143,
+                    "max_gap_ns": 8000000
+                }
+            ],
+            "normalized_jain": 1.0,
+            "max_relative_error": 0.0
+        },
+        {
+            "case": "nested_groups_model",
+            "adaptive": true,
+            "elapsed_ns": 80003250000,
+            "tasks": [
+                {
+                    "id": 5,
+                    "service_ns": 20001000000,
+                    "target": 0.25,
+                    "share": 0.250002344,
+                    "max_gap_ns": 9000000
+                },
+                {
+                    "id": 6,
+                    "service_ns": 20001000000,
+                    "target": 0.25,
+                    "share": 0.250002344,
+                    "max_gap_ns": 7500000
+                },
+                {
+                    "id": 7,
+                    "service_ns": 20001000000,
+                    "target": 0.25,
+                    "share": 0.250002344,
+                    "max_gap_ns": 9000000
+                },
+                {
+                    "id": 8,
+                    "service_ns": 20000250000,
+                    "target": 0.25,
+                    "share": 0.249992969,
+                    "max_gap_ns": 9000000
+                }
+            ],
+            "normalized_jain": 0.9999999997,
+            "max_relative_error": 2.8124e-05
+        },
+        {
+            "case": "after_group_move_model",
+            "adaptive": true,
+            "elapsed_ns": 84707250000,
+            "tasks": [
+                {
+                    "id": 5,
+                    "service_ns": 10590000000,
+                    "target": 0.125,
+                    "share": 0.125018815,
+                    "max_gap_ns": 21000000
+                },
+                {
+                    "id": 6,
+                    "service_ns": 21177000000,
+                    "target": 0.25,
+                    "share": 0.250002214,
+                    "max_gap_ns": 6000000
+                },
+                {
+                    "id": 7,
+                    "service_ns": 42352500000,
+                    "target": 0.5,
+                    "share": 0.499986719,
+                    "max_gap_ns": 5250000
+                },
+                {
+                    "id": 8,
+                    "service_ns": 10587750000,
+                    "target": 0.125,
+                    "share": 0.124992253,
+                    "max_gap_ns": 13500000
+                }
+            ],
+            "normalized_jain": 0.9999999935,
+            "max_relative_error": 0.000150518
+        },
+        {
+            "case": "empty_subtree_model",
+            "adaptive": true,
+            "elapsed_ns": 102855000000,
+            "tasks": [
+                {
+                    "id": 5,
+                    "service_ns": 12855000000,
+                    "target": 0.125,
+                    "share": 0.12498177,
+                    "max_gap_ns": 21000000
+                },
+                {
+                    "id": 6,
+                    "service_ns": 38571000000,
+                    "target": 0.375,
+                    "share": 0.375003646,
+                    "max_gap_ns": 6000000
+                },
+                {
+                    "id": 7,
+                    "service_ns": 38571000000,
+                    "target": 0.375,
+                    "share": 0.375003646,
+                    "max_gap_ns": 6000000
+                },
+                {
+                    "id": 8,
+                    "service_ns": 12858000000,
+                    "target": 0.125,
+                    "share": 0.125010938,
+                    "max_gap_ns": 13500000
+                }
+            ],
+            "normalized_jain": 0.9999999928,
+            "max_relative_error": 0.000145836
+        }
+    ]
+}

@@ -10,6 +10,7 @@ stay local to the object.
 | --- | --- | --- |
 | Storage | [state](state.bpf.h), [catalogue](../include/orchestra_maps.def) | Internal scratch stays private. Public map order and shapes are shared with the loader. |
 | Admission | [admission](admission.bpf.h) | Exact task lifetime, coherent control and fresh signal |
+| Weighted service | [Fair adapter](fair.bpf.h), [shared rules](../include/orchestra_fair.h) | Separate task storage, virtual time, wake credit and guard limits in opt-in builds |
 | Observation | [runtime](runtime.bpf.h) | Remember newer generations and fall back on invalid predictions |
 | Decision | [policy](policy.bpf.h), [decision](decision.bpf.h) | Revalidate policy and directive generations before applying controller limits |
 | Outcomes | [telemetry](telemetry.bpf.h) | Distinguish policy, dispatch, fallback and execution |

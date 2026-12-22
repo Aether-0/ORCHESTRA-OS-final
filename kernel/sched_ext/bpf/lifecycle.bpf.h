@@ -28,8 +28,14 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(orchestra_sched_init)
     ctl->magic = ORCHESTRA_ABI_MAGIC;
     ctl->abi_version = ORCHESTRA_ABI_VERSION;
     ctl->value_size = sizeof(*ctl);
+#if ORCHESTRA_FAIR == 1
+    /* The control plane must reject a directive stream on the fair-only
+     * comparison build. Only eligible RUN service is provided here. */
+    ctl->capability_flags = BRIDGE_CAP_RUN | BRIDGE_CAP_STRONG_IDENTITY;
+#else
     ctl->capability_flags = ORCHESTRA_KERNEL_V10_REQUIRED_CAPS |
                             BRIDGE_LEGACY_REQUIRED_CAPS;
+#endif
     ctl->scheduler_epoch = epoch;
     ctl->last_generation = 0;
     ctl->publisher_heartbeat_ns = 0;
@@ -122,7 +128,12 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(orchestra_sched_init)
     meta->policy_generation = 0;
     meta->previous_generation = 0;
     meta->published_ns = epoch;
+#if ORCHESTRA_FAIR == 1
+    meta->flags = 0;
+    meta->capability_flags = 0;
+#else
     meta->capability_flags = ORCHESTRA_KERNEL_V10_REQUIRED_CAPS;
+#endif
     bpf_spin_unlock(&meta->lock);
 
     kernel_tel = global_v8_tel();
@@ -156,6 +167,11 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(orchestra_sched_init)
 
     orchestra_controller_init_v10(epoch);
 
+#if ORCHESTRA_FAIR
+    ret = scx_bpf_create_dsq(ORCH_FAIR_DSQ, -1);
+    if (ret || ORCHESTRA_FAIR == 1)
+        return ret;
+#endif
     ret = scx_bpf_create_dsq(BRIDGE_DEFERRED_DSQ, -1);
     if (ret)
         return ret;

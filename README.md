@@ -12,6 +12,12 @@ architecture study used simulation.
 
 ## Development snapshot
 
+The [experimental v2 service prototype](docs/architecture/FAIR_SERVICE.md)
+adds a weighted priority queue and a separate bounded adaptive variant.
+Run `make test-fair` for the unprivileged checks or `make fair-report`
+for the deterministic single-CPU model. Kernel activation and deployment
+remain unverified. The default build keeps the original scheduling path.
+
 The [implementation guide](docs/architecture/MODULAR_RUNTIME.md) maps the
 portable runtime, bridge and scheduler modules to their tests. This work
 builds on `a24ce77` and retains the existing version and historical results.

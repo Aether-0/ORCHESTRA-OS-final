@@ -191,9 +191,14 @@ def main() -> None:
             "decisions and dispatch must remain separate from effective execution")
     migrate = executor[executor.index("case ORCHESTRA_ACTION_MIGRATE:"):]
     valid_migrate = migrate[migrate.index("tel_inc(&tel->migrate_accepted_count)"):]
-    require(valid_migrate.index("migrate_accepted_count") <
-            valid_migrate.index("SCX_DSQ_LOCAL_ON | dir->target_cpu") <
-            valid_migrate.index("record_dispatched("),
+    accepted, branches = valid_migrate.split("#if ORCHESTRA_FAIR", 1)
+    fair_branch, legacy_branch = branches.split("#else", 1)
+    require("migrate_accepted_count" in accepted and
+            "record_dispatched(" not in accepted and
+            fair_branch.index("fair_insert(") < fair_branch.index("record_dispatched(") and
+            "SCX_DSQ_LOCAL" not in fair_branch and
+            legacy_branch.index("SCX_DSQ_LOCAL_ON | dir->target_cpu") <
+            legacy_branch.index("record_dispatched("),
             "validated MIGRATE must retain accepted/inserted/dispatched ordering")
     rejected_migrate = migrate[:migrate.index("tel_inc(&tel->migrate_accepted_count)")]
     require("invalid_cpu_count" in rejected_migrate and

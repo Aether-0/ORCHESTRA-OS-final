@@ -49,8 +49,12 @@ package:
 		--output "$${OUTPUT:-/tmp/orchestra-os-packages}" \
 		--build-dir "$${ORCHESTRA_BUILD_DIR:-/var/tmp/orchestra-os-build-$$(id -u)}"
 
-kernel-bpf:
-	ORCHESTRA_BUILD_DIR="$(ORCHESTRA_BUILD_DIR)" \
+.PHONY: kernel-fair kernel-fair-adaptive test-fair fair-report
+kernel-bpf: SERVICE_MODE=baseline
+kernel-fair: SERVICE_MODE=fair
+kernel-fair-adaptive: SERVICE_MODE=adaptive
+kernel-bpf kernel-fair kernel-fair-adaptive:
+	ORCHESTRA_SERVICE_MODE="$(SERVICE_MODE)" ORCHESTRA_BUILD_DIR="$(ORCHESTRA_BUILD_DIR)" \
 		bash kernel/sched_ext/scripts/build_scheduler.sh
 
 CHECK_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wformat=2 -Werror
@@ -75,8 +79,10 @@ check-c:
 		done; \
 	done
 	@if printf '#include <bpf/libbpf.h>\n' | $(CC) $(LIBBPF_CFLAGS) -E - >/dev/null 2>&1; then \
-		$(CC) $(CHECK_FLAGS) $(LIBBPF_CFLAGS) -I"$(ORCHESTRA_INCLUDE_DIR)" \
-			-fsyntax-only kernel/sched_ext/loader/orchestra_loader.c; \
+		set -e; for mode in 0 1 2; do \
+			$(CC) $(CHECK_FLAGS) $(LIBBPF_CFLAGS) -I"$(ORCHESTRA_INCLUDE_DIR)" \
+				-DORCHESTRA_FAIR=$$mode -fsyntax-only kernel/sched_ext/loader/orchestra_loader.c; \
+		done; \
 	fi
 
 check-scripts:
@@ -93,6 +99,12 @@ check-contracts:
 	@python3 tests/unit/test_module_boundaries.py
 	@python3 scripts/check-doc-links.py
 	@scripts/security-scan.sh
+
+fair-report:
+	@bash tests/unit/run_fair.sh --report
+
+test-fair:
+	@bash tests/unit/run_fair.sh
 
 test-unit:
 	./tests/unit/run.sh

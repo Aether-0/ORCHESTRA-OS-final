@@ -102,6 +102,8 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     timeout 15s "$test_tmp_dir/test_execution"
 
+bash "$unit_dir/run_fair.sh"
+
 legacy_gcc_binary="$test_tmp_dir/test_orchestra_gcc_legacy"
 gcc "${common_flags[@]}" \
     -DORCHESTRA_SIGNAL_PUBLICATION_LEGACY=1 \

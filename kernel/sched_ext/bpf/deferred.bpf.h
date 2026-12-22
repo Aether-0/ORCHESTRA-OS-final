@@ -17,7 +17,11 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
         struct bridge_task_state *state = get_task_state(&id, 0);
         uint64_t generation = 0;
         uint64_t eligible = 0;
+#if ORCHESTRA_FAIR
+        uint64_t enqueued = 0;
+#else
         uint64_t destination = SCX_DSQ_GLOBAL;
+#endif
         uint32_t action = ORCHESTRA_ACTION_RUN;
         uint32_t old_flags = 0;
         uint32_t old_cpu = ORCHESTRA_CPU_ANY;
@@ -36,6 +40,9 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
             action = state->action;
             old_flags = state->flags;
             old_cpu = state->dispatched_cpu;
+#if ORCHESTRA_FAIR
+            enqueued = state->last_enqueue_ns;
+#endif
             bpf_spin_unlock(&state->lock);
             current = deferred_directive_is_current(
                 p, generation, action, eligible,
@@ -53,6 +60,13 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
                 tel_inc(&global->deferred_timer_future_count);
             continue;
         }
+#if ORCHESTRA_FAIR
+        /* Even a revoked directive releases into fair service. Never bind
+         * the task to the CPU chosen only as a wake-up hint. */
+        cpu = scx_bpf_pick_any_cpu(p->cpus_ptr, 0);
+        if (cpu >= 0 && !cpu_allowed_online(p, (uint32_t)cpu))
+            cpu = -1;
+#else
         if (current) {
             cpu = scx_bpf_pick_any_cpu(p->cpus_ptr, 0);
             if (cpu >= 0 && cpu_allowed_online(p, (uint32_t)cpu))
@@ -64,18 +78,53 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
                     tel_inc(&global->deferred_cpu_failure_count);
             }
         }
+#endif
         /* Publish the action before the move: another CPU can run the task
          * immediately. Queue insertion is not execution evidence. */
         if (!current)
             record_fallback(&id, reason, 1);
         if (state) {
             bpf_spin_lock(&state->lock);
+#if ORCHESTRA_FAIR
+            /* A property change can re-enqueue this task while its earlier
+             * directive is being checked. Never overwrite the new epoch. */
+            if (state->generation != generation ||
+                state->last_enqueue_ns != enqueued ||
+                state->eligible_ns != eligible ||
+                !(state->flags & BRIDGE_TASK_F_DEFERRED)) {
+                bpf_spin_unlock(&state->lock);
+                continue;
+            }
+#endif
             state->flags &= ~(BRIDGE_TASK_F_DEFERRED |
                               BRIDGE_TASK_F_THROTTLED);
             state->action = current ? action : ORCHESTRA_ACTION_RUN;
+#if ORCHESTRA_FAIR
+            state->dispatched_cpu = ORCHESTRA_CPU_ANY;
+#else
             state->dispatched_cpu = current ? (uint32_t)cpu : ORCHESTRA_CPU_ANY;
+#endif
             bpf_spin_unlock(&state->lock);
         }
+#if ORCHESTRA_FAIR
+        if (!fair_release(BPF_FOR_EACH_ITER, p, current, eligible, now)) {
+            if (state) {
+                bpf_spin_lock(&state->lock);
+                if (state->generation == generation &&
+                    state->last_enqueue_ns == enqueued &&
+                    state->eligible_ns == eligible &&
+                    !(state->flags & BRIDGE_TASK_F_RUNNING)) {
+                    state->flags = old_flags;
+                    state->action = action;
+                    state->dispatched_cpu = old_cpu;
+                }
+                bpf_spin_unlock(&state->lock);
+            }
+            if (global)
+                tel_inc(&global->deferred_release_failure_count);
+            continue;
+        }
+#else
         if (!orchestra_dsq_move_from_dsq(BPF_FOR_EACH_ITER, p,
                                          destination, 0)) {
             /* A local destination can disappear during hotplug. */
@@ -103,17 +152,26 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
                 continue;
             }
         }
+#endif
         if (action == ORCHESTRA_ACTION_SLEEP)
             retire_released_sleep_directive(&id, generation);
         record_dispatched(&id, generation,
                           current ? action : ORCHESTRA_ACTION_RUN,
+#if ORCHESTRA_FAIR
+                          -1, ORCHESTRA_MIGRATE_V8_NONE);
+#else
                           current ? cpu : -1, ORCHESTRA_MIGRATE_V8_NONE);
+#endif
         if (global) {
             tel_inc(&global->deferred_release_count);
             if (!current)
                 tel_inc(&global->run_dispatched_count);
         }
+#if ORCHESTRA_FAIR
+        if (cpu >= 0)
+#else
         if (current)
+#endif
             scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
     }
     bpf_rcu_read_unlock();

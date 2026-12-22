@@ -114,10 +114,10 @@ installation or scheduler attachment is required for these steps.
 
 ## Remaining scheduler work
 
-The global RUN queue, fixed slices and deferred timer retain their original
-behavior. The [major update plan](../development/MAJOR_UPDATE_PLAN.md) calls
+The baseline retains its global RUN queue, fixed slices and deferred timer.
+The [fair service prototype](FAIR_SERVICE.md) now provides two opt-in variants. The [major update plan](../development/MAJOR_UPDATE_PLAN.md) calls
 for weighted virtual service, bounded adaptation and cgroup contracts.
-Those require separate behavioral changes. Before attributing a benefit to
+Before attributing a benefit to
 them, test eligible service independently of time spent deferred by policy.
 A matching kernel build, verifier, attach, ownership, per-action effects,
 scoped unload and hardware comparisons remain separate gates.
