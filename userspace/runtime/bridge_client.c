@@ -1,0 +1,308 @@
+/* SPDX-License-Identifier: MIT */
+/* Bounded stream IPC for optional kernel directives. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "../../kernel/sched_ext/include/orchestra_bridge_abi_v2.h"
+
+#include "bridge_client.h"
+#include "clock.h"
+#include "shared.h"
+
+bool canonical_action_to_wire(action_t action, uint32_t *wire_action) {
+    if (wire_action == NULL) return false;
+    switch (action) {
+        case ACT_RUN: *wire_action = ORCHESTRA_ACTION_RUN; return true;
+        case ACT_SLEEP: *wire_action = ORCHESTRA_ACTION_SLEEP; return true;
+        case ACT_MIGRATE: *wire_action = ORCHESTRA_ACTION_MIGRATE; return true;
+        case ACT_THROTTLE: *wire_action = ORCHESTRA_ACTION_THROTTLE; return true;
+        case ACT_YIELD: *wire_action = ORCHESTRA_ACTION_YIELD; return true;
+        default: return false;
+    }
+}
+
+#define BRIDGE_IO_TIMEOUT_NS UINT64_C(1000000000)
+
+static bool bridge_wait_fd(int fd, short events, uint64_t deadline) {
+    while (!stop_requested()) {
+        uint64_t now = monotonic_ns();
+        if (now >= deadline) { errno = ETIMEDOUT; return false; }
+        uint64_t remaining_ms = (deadline - now + UINT64_C(999999))
+                              / UINT64_C(1000000);
+        int wait_ms = remaining_ms > 50u ? 50 : (int)remaining_ms;
+        struct pollfd ready = { .fd = fd, .events = events };
+        int result = poll(&ready, 1, wait_ms);
+        if (result < 0 && errno == EINTR) continue;
+        if (result < 0) return false;
+        if (result > 0 && (ready.revents & (events | POLLHUP | POLLERR)))
+            return true;
+        if (result > 0 && (ready.revents & POLLNVAL)) {
+            errno = EBADF;
+            return false;
+        }
+    }
+    errno = EINTR;
+    return false;
+}
+
+static bool fd_write_full(int fd, const void *buffer, size_t size) {
+    const uint8_t *cursor = buffer;
+    size_t offset = 0;
+    uint64_t deadline = monotonic_ns() + BRIDGE_IO_TIMEOUT_NS;
+    while (offset < size) {
+        if (!bridge_wait_fd(fd, POLLOUT, deadline)) return false;
+        ssize_t count = write(fd, cursor + offset, size - offset);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count <= 0) return false;
+        offset += (size_t)count;
+    }
+    return true;
+}
+
+static bool fd_read_full(int fd, void *buffer, size_t size) {
+    uint8_t *cursor = buffer;
+    size_t offset = 0;
+    uint64_t deadline = monotonic_ns() + BRIDGE_IO_TIMEOUT_NS;
+    while (offset < size) {
+        if (!bridge_wait_fd(fd, POLLIN, deadline)) return false;
+        ssize_t count = read(fd, cursor + offset, size - offset);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count <= 0) return false;
+        offset += (size_t)count;
+    }
+    return true;
+}
+
+static void kernel_bridge_close_fds(kernel_bridge_session_t *session) {
+    if (session->request_fd >= 0) close(session->request_fd);
+    if (session->response_fd >= 0) close(session->response_fd);
+    session->request_fd = -1;
+    session->response_fd = -1;
+}
+
+
+bool kernel_bridge_start(kernel_bridge_session_t *session,
+                         const char *bridge_path) {
+    int requests[2] = {-1, -1};
+    int responses[2] = {-1, -1};
+    pid_t pid;
+
+    memset(session, 0, sizeof(*session));
+    session->request_fd = -1;
+    session->response_fd = -1;
+    if (pipe2(requests, O_CLOEXEC) != 0 || pipe2(responses, O_CLOEXEC) != 0) {
+        if (requests[0] >= 0) close(requests[0]);
+        if (requests[1] >= 0) close(requests[1]);
+        if (responses[0] >= 0) close(responses[0]);
+        if (responses[1] >= 0) close(responses[1]);
+        return false;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(requests[0]); close(requests[1]);
+        close(responses[0]); close(responses[1]);
+        return false;
+    }
+    if (pid == 0) {
+        if (dup2(requests[0], STDIN_FILENO) < 0
+            || dup2(responses[1], STDOUT_FILENO) < 0)
+            _exit(126);
+        close(requests[0]); close(requests[1]);
+        close(responses[0]); close(responses[1]);
+        execl(bridge_path, bridge_path, "--stream", (char *)NULL);
+        _exit(127);
+    }
+    close(requests[0]);
+    close(responses[1]);
+    session->request_fd = requests[1];
+    session->response_fd = responses[0];
+    session->pid = pid;
+    session->next_sequence = 1;
+    session->active = true;
+    if (fcntl(requests[1], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(responses[0], F_SETFL, O_NONBLOCK) < 0) {
+        int saved_errno = errno;
+        kernel_bridge_stop(session);
+        errno = saved_errno;
+        return false;
+    }
+    return true;
+}
+
+void kernel_bridge_stop(kernel_bridge_session_t *session) {
+    int status;
+
+    if (!session->active) return;
+    kernel_bridge_close_fds(session);
+    /* Closing stdin normally terminates the stream. A stopped or hung child
+     * gets a bounded grace period followed by termination and kill. */
+    for (unsigned int phase = 0; phase < 3u; phase++) {
+        uint64_t deadline = monotonic_ns() + UINT64_C(200000000);
+        if (phase == 1u) (void)kill(session->pid, SIGTERM);
+        if (phase == 2u) (void)kill(session->pid, SIGKILL);
+        do {
+            pid_t result = waitpid(session->pid, &status, WNOHANG);
+            if (result == session->pid || (result < 0 && errno == ECHILD)) {
+                session->active = false;
+                return;
+            }
+            struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000 };
+            (void)nanosleep(&pause, NULL);
+        } while (monotonic_ns() < deadline);
+    }
+    fprintf(stderr, "Bridge child did not reap within the shutdown deadline\n");
+    session->active = false;
+}
+
+static int choose_migration_cpu_for_pid(pid_t pid, int worker_index) {
+    cpu_set_t allowed;
+    int first = -1;
+
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(pid, sizeof(allowed), &allowed) != 0) return -1;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET((size_t)(unsigned int)cpu, &allowed)) continue;
+        if (first < 0) first = cpu;
+        if ((cpu + worker_index) % 2 == 0) return cpu;
+    }
+    return first;
+}
+
+static uint32_t signal_permille(double value) {
+    if (!isfinite(value) || value <= 0.0) return 0;
+    if (value >= 1.0) return BRIDGE_SIGNAL_SCALE;
+    return (uint32_t)llround(value * (double)BRIDGE_SIGNAL_SCALE);
+}
+
+static bool kernel_bridge_publish(kernel_bridge_session_t *session,
+                                  worker_state_t *worker, pid_t tid,
+                                  int worker_index,
+                                  const worker_snapshot_t *snapshot,
+                                  const signal_payload_t *signal,
+                                  const coord_metrics_t *metrics,
+                                  bool publish_signal,
+                                  bool require_signal,
+                                  uint64_t frame_max_age_ns,
+                                  uint32_t controller_state,
+                                  uint32_t policy_mode,
+                                  uint64_t policy_generation) {
+    if (session->next_sequence == 0 || session->next_sequence == UINT64_MAX)
+        return false;
+    struct bridge_stream_request request = {
+        .magic = BRIDGE_STREAM_MAGIC,
+        .abi_version = ORCHESTRA_ABI_VERSION,
+        .value_size = sizeof(request),
+        .sequence = session->next_sequence++,
+        .target_tid = (uint32_t)tid,
+        .target_cpu = ORCHESTRA_CPU_ANY,
+        .controller_state = controller_state,
+        .policy_mode = policy_mode,
+        .policy_generation = policy_generation,
+        .expiry_duration_ns = frame_max_age_ns,
+        .signal_sequence = publish_signal && signal != NULL ? signal->sequence : 0,
+        .signal_max_age_ns = publish_signal && signal != NULL
+            ? (signal->max_age_ns > BRIDGE_SIGNAL_MAX_AGE_NS
+                ? BRIDGE_SIGNAL_MAX_AGE_NS : signal->max_age_ns) : 0,
+        .stream_flags = (publish_signal ? BRIDGE_STREAM_F_PUBLISH_SIGNAL : 0u)
+            | (require_signal ? BRIDGE_STREAM_F_REQUIRE_SIGNAL : 0u)
+    };
+    struct bridge_stream_response response;
+    uint32_t wire_action;
+    uint64_t now = monotonic_ns();
+
+    if (publish_signal && signal != NULL && metrics != NULL) {
+        request.signal_tier = signal->tier;
+        request.signal_source_id = signal->source_id;
+        request.signal_key_epoch = signal->key_epoch;
+        request.signal_directive = signal->directive;
+        request.signal_state_schema_version = signal->state_schema_version;
+        request.signal_prediction_used = signal->prediction_used;
+        request.signal_confidence_permille = signal_permille(signal->confidence);
+        request.signal_cpu_now_permille = signal_permille(signal->cpu_now);
+        request.signal_cpu_pred_permille = signal_permille(signal->cpu_pred);
+        request.signal_decision_cpu_permille = signal_permille(signal->decision_cpu);
+        request.signal_memory_pressure_permille =
+            signal_permille(signal->memory_pressure);
+        request.signal_thermal_permille = signal_permille(signal->thermal_proxy);
+        request.signal_s1_permille = signal_permille(metrics->s1);
+        request.signal_s2_permille = signal_permille(metrics->s2);
+        request.signal_s3_permille = signal_permille(metrics->s3);
+        request.signal_s4_permille = signal_permille(metrics->s4);
+        request.signal_q_permille = signal_permille(metrics->q);
+    }
+
+    if (!canonical_action_to_wire(snapshot->action, &wire_action))
+        wire_action = ORCHESTRA_ACTION_RUN;
+    request.action = wire_action;
+    if (snapshot->action == ACT_SLEEP) {
+        request.not_before_ns = now + UINT64_C(35000000);
+    } else if (snapshot->action == ACT_THROTTLE) {
+        request.throttle_period_ns = UINT64_C(27000000);
+        request.throttle_budget_ns = UINT64_C(2000000);
+    } else if (snapshot->action == ACT_MIGRATE) {
+        int target = choose_migration_cpu_for_pid(tid, worker_index);
+        if (target < 0) return false;
+        request.target_cpu = (uint32_t)target;
+    }
+    if (!fd_write_full(session->request_fd, &request, sizeof(request))
+        || !fd_read_full(session->response_fd, &response, sizeof(response))
+        || response.magic != BRIDGE_STREAM_MAGIC
+        || response.abi_version != ORCHESTRA_ABI_VERSION
+        || response.value_size != sizeof(response)
+        || response.sequence != request.sequence) {
+        return false;
+    }
+    atomic_store_explicit(&worker->kernel_publish_status, response.status,
+                          memory_order_relaxed);
+    atomic_store_explicit(&worker->kernel_publish_sequence,
+                          snapshot->accepted_sequence, memory_order_release);
+    return response.status == 0;
+}
+
+bool publish_kernel_decisions(kernel_bridge_session_t *session,
+                              worker_block_t *workers,
+                              const pid_t pids[MAX_WORKERS],
+                              uint64_t frame_sequence,
+                              uint64_t frame_max_age_ns,
+                              const signal_bus_t *bus,
+                              const signal_payload_t *signal,
+                              const coord_metrics_t *metrics,
+                              uint64_t policy_generation) {
+    bool all_ok = true;
+    bool signal_published = false;
+
+    for (int i = 0; i < workers->worker_count; ++i) {
+        worker_snapshot_t snapshot;
+        if (!read_worker_snapshot(&workers->worker[i], &snapshot)
+            || !snapshot.alive || snapshot.exempt_rt
+            || snapshot.accepted_sequence != frame_sequence)
+            continue;
+        if (!kernel_bridge_publish(session, &workers->worker[i], pids[i], i,
+                                   &snapshot, signal, metrics,
+                                   !signal_published, true,
+                                   frame_max_age_ns,
+                                   (uint32_t)atomic_load_explicit(
+                                       &bus->controller_state,
+                                       memory_order_relaxed),
+                                   (uint32_t)atomic_load_explicit(
+                                       &bus->policy_mode,
+                                       memory_order_relaxed),
+                                   policy_generation)) {
+            all_ok = false;
+            break;
+        }
+        signal_published = true;
+    }
+    return all_ok;
+}

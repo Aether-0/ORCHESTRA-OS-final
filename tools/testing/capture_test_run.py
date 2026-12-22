@@ -20,6 +20,11 @@ from typing import Final
 RESULT_SCHEMA: Final = "orchestra.test_run/v1"
 INPUT_PATHS: Final = (
     "Makefile",
+    "userspace/Makefile",
+    "tests/unit/test_module_boundaries.py",
+    "tests/unit/test_policy_session.c",
+    "tests/unit/test_orchestra_scx_source.py",
+    "tests/unit/test_orchestra_bridge.c",
     "orchestra_paper_cpu_demo/Makefile",
     "orchestra_paper_cpu_demo/orchestra_paper_cpu.c",
     "orchestra_paper_cpu_demo/README.md",
@@ -134,7 +139,13 @@ def git_identity(repository_root: Path) -> dict[str, object]:
 
 def input_hashes(repository_root: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
-    for relative in INPUT_PATHS:
+    paths = set(INPUT_PATHS)
+    for pattern in ("userspace/runtime/*.[ch]", "kernel/sched_ext/**/*.[ch]",
+                    "kernel/sched_ext/include/*.def"):
+        paths.update(path.relative_to(repository_root).as_posix()
+                     for path in repository_root.glob(pattern)
+                     if path.name != "vmlinux.h")
+    for relative in sorted(paths):
         path = repository_root / relative
         if not path.is_file():
             raise FileNotFoundError(f"test input is missing: {path}")

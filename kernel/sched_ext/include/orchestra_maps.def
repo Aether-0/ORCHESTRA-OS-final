@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * One row per pinned map, in ABI order. This file is deliberately included
+ * multiple times to declare BPF objects, role IDs and userspace descriptors.
+ * Scratch maps are private to BPF and must never be pinned by the loader.
+ *
+ * ORCHESTRA_MAP(role, symbol, ABI name, pin option, kind, key, value, capacity)
+ */
+#ifndef ORCHESTRA_MAP
+#error "Define ORCHESTRA_MAP before including the map catalogue"
+#endif
+
+/* Bridge ABI v2 */
+ORCHESTRA_MAP(MAP_CONTROL, orch_control, BRIDGE_CTL_MAP_NAME,
+              "--control-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct bridge_control, 1)
+ORCHESTRA_MAP(MAP_DIRECTIVE, orch_directives, BRIDGE_DIR_MAP_NAME,
+              "--directive-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct bridge_directive, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_IDENTITY, orch_identity, BRIDGE_ID_MAP_NAME,
+              "--identity-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_pid_key, struct bridge_identity_record, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_TASK_STATE, orch_task_state, BRIDGE_TASK_MAP_NAME,
+              "--task-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct bridge_task_state, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_TASK_TELEMETRY, orch_task_tel, BRIDGE_TASK_TEL_MAP_NAME,
+              "--task-telemetry-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct bridge_task_telemetry, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_TELEMETRY, orch_telemetry, BRIDGE_TEL_MAP_NAME,
+              "--telemetry-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct bridge_telemetry, 1)
+ORCHESTRA_MAP(MAP_DEFER_TIMER, orch_defer_tmr, BRIDGE_DEFER_MAP_NAME,
+              "--defer-timer-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct bridge_defer_timer, 1)
+ORCHESTRA_MAP(MAP_SIGNAL, orch_signal, BRIDGE_SIGNAL_MAP_NAME,
+              "--signal-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct bridge_signal_frame, 1)
+
+/* Adaptive scheduling ABI v8 */
+ORCHESTRA_MAP(MAP_RUNTIME_V8, orch_runtime_v8, BRIDGE_RUNTIME_V8_MAP_NAME,
+              "--runtime-v8-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_runtime_state_v8, 1)
+ORCHESTRA_MAP(MAP_POLICY_META_V8, orch_meta_v8, BRIDGE_POLICY_META_V8_MAP_NAME,
+              "--policy-meta-v8-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_policy_meta_v8, 1)
+ORCHESTRA_MAP(MAP_POLICY_ENTRY_V8, orch_entry_v8, BRIDGE_POLICY_ENTRY_V8_MAP_NAME,
+              "--policy-entry-v8-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_policy_entry_v8, ORCHESTRA_KERNEL_POLICY_ENTRY_COUNT)
+ORCHESTRA_MAP(MAP_TASK_V8, orch_task_v8, BRIDGE_TASK_V8_MAP_NAME,
+              "--task-v8-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct orchestra_task_hot_v8, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_DIAG_V8, orch_diag_v8, BRIDGE_DIAG_V8_MAP_NAME,
+              "--diag-v8-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct orchestra_task_diag_v8, BRIDGE_MAX_TASKS)
+ORCHESTRA_MAP(MAP_TEL_V8, orch_tel_v8, BRIDGE_TEL_V8_MAP_NAME,
+              "--tel-v8-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_telemetry_v8, 1)
+
+/* Coordination and controller ABI v10 */
+ORCHESTRA_MAP(MAP_COORD_V10, orch_coord_v10, BRIDGE_COORD_V10_MAP_NAME,
+              "--coord-v10-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_coordination_state_v10, ORCHESTRA_COORD_MAP_ENTRY_COUNT)
+ORCHESTRA_MAP(MAP_COORD_CPU_V10, orch_coord_cpu, BRIDGE_COORD_CPU_V10_MAP_NAME,
+              "--coord-cpu-v10-map-id", BPF_MAP_TYPE_PERCPU_ARRAY,
+              uint32_t, struct orchestra_coord_cpu_v10, 1)
+ORCHESTRA_MAP(MAP_CONTROLLER_V10, orch_ctrl_v10, BRIDGE_CONTROLLER_V10_MAP_NAME,
+              "--controller-v10-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_controller_state_v10, 1)
+ORCHESTRA_MAP(MAP_CONTROLLER_TEL_V10, orch_ctrl_tel, BRIDGE_CONTROLLER_TEL_V10_MAP_NAME,
+              "--controller-tel-v10-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_controller_telemetry_v10, 1)
+ORCHESTRA_MAP(MAP_RUNTIME_V10, orch_runtime10, BRIDGE_RUNTIME_V10_MAP_NAME,
+              "--runtime-v10-map-id", BPF_MAP_TYPE_ARRAY,
+              uint32_t, struct orchestra_runtime_state_v10, 1)
+ORCHESTRA_MAP(MAP_TASK_COORD_V10, orch_task_coord, BRIDGE_TASK_COORD_V10_MAP_NAME,
+              "--task-coord-v10-map-id", BPF_MAP_TYPE_HASH,
+              struct orchestra_task_identity, struct orchestra_task_coord_v10, BRIDGE_MAX_TASKS)

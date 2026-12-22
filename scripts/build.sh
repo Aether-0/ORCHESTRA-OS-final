@@ -57,8 +57,11 @@ if ! orchestra_ensure_private_dir "$BUILD_DIR"; then
 fi
 
 if [ "$want_userspace" -eq 1 ]; then
-    make -C "$REPO_ROOT" userspace
-    userspace_binary="$REPO_ROOT/orchestra_paper_cpu_demo/orchestra_paper_cpu"
+    stage=$(mktemp -d "$BUILD_DIR/.userspace.XXXXXXXX")
+    trap 'rm -f -- "$stage/orchestra_paper_cpu"; rmdir -- "$stage"' EXIT
+    userspace_binary="$stage/orchestra_paper_cpu"
+    ORCHESTRA_RUNTIME_OUTPUT="$userspace_binary" \
+        make -C "$REPO_ROOT/userspace" external
     if [ ! -f "$userspace_binary" ] || [ -L "$userspace_binary" ]; then
         echo "userspace build did not produce a safe regular binary: $userspace_binary" >&2
         exit 1

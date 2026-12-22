@@ -42,7 +42,10 @@ telemetry is still required to prove adaptive execution. It provides:
 | `include/orchestra_controller.h` | Multi-actuator feedback controller |
 | `bpf/orchestra_sched.bpf.c` | Stable product BPF source entry point |
 | `orchestra_scx_stage7.bpf.c` | Deprecated wrapper forwarding to the canonical implementation |
-| `bridge/orchestra_bridge.c` | Privileged map bridge CLI |
+| `bpf/*.bpf.h` | [Implementation stages](bpf/README.md) |
+| `include/orchestra_maps.def` | Shared pinned-map catalogue |
+| `bridge/src/` | Separately compiled privileged bridge modules |
+| `bridge/orchestra_bridge.c` | Direct build and white-box compatibility entry |
 | `loader/orchestra_loader.c` | Exact-map pin/load/unload helper |
 | `scripts/check_kernel_config.sh` | Kernel config validation |
 

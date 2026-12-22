@@ -10,6 +10,12 @@ architecture study used simulation.
 [Latest release](https://github.com/Aether-0/ORCHESTRA-OS-final/releases/latest) ·
 [Architecture](docs/architecture/ORCHESTRA_OS_ARCHITECTURE.md) · [Limitations](LIMITATIONS.md)
 
+## Development snapshot
+
+The [implementation guide](docs/architecture/MODULAR_RUNTIME.md) maps the
+portable runtime, bridge and scheduler modules to their tests. This work
+builds on `a24ce77` and retains the existing version and historical results.
+
 ## Paper and results
 
 **Signal-Coordinated Process Scheduling on Linux sched_ext: Design,
@@ -67,7 +73,7 @@ does not reproduce Linux nice/weight or cgroup CPU-control semantics.
 Conventional scheduling returns on detach. Activate only on a dedicated
 research host; observer mode leaves scheduling unchanged.
 
-The current main branch corrects the canonical decision path, native metrics,
+The upstream baseline corrects the canonical decision path, native metrics,
 deferred recovery, policy coherence, execution telemetry, THROTTLE renewal
 accounting, and bridge timeouts. These changes are newer than v1.1.1; see the
 [scheduler validation note](docs/validation/SCHEDULER_FIXES_2026-10-10.md).
@@ -108,7 +114,7 @@ See the [release guide](docs/releases/v1.1.1.md) for the download map.
 
 ## Validate without loading a scheduler
 
-Requirements: Linux, a C compiler, make, and Python 3. Clang enables the
+The portable checks use Linux, GCC with sanitizer support, Git, GNU Make and Python 3.10 or newer. Clang enables the
 additional compiler checks. Run from a writable source tree:
 
 ```bash
@@ -148,9 +154,9 @@ ORCHESTRA-OS-final/
 │   ├── status/              Current software status and historical handoff links
 │   ├── validation/          Dated software validation and hardening reports
 │   └── history/             Earlier reports and checklists
-├── orchestra_paper_cpu_demo/ Canonical userspace prototype
+├── orchestra_paper_cpu_demo/ Compatibility entry, demo binary and historical samples
 ├── kernel/sched_ext/        BPF scheduler, ABI headers, bridge and loader source
-├── userspace/               Control-plane overview
+├── userspace/               Portable runtime, module interfaces and build
 ├── tests/                   Unit, integration and security regressions
 ├── benchmarks/              Existing hardware and publication benchmarks
 ├── experiments/             Versioned manifests and metric schemas

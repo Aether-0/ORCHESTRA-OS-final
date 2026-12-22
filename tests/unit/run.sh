@@ -45,6 +45,15 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     timeout 30s "$gcc_binary"
 
+runtime="$repo_dir/userspace/runtime"
+gcc "${common_flags[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I"$runtime" "$unit_dir/test_policy_session.c" \
+    "$runtime/policy.c" "$runtime/wire.c" "$runtime/integrity.c" \
+    -lm -o "$test_tmp_dir/test_policy_session"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    timeout 15s "$test_tmp_dir/test_policy_session" "$test_tmp_dir/policy.bin"
+
 publication_stress_gcc_binary="$test_tmp_dir/test_signal_publication_stress_gcc"
 gcc "${common_flags[@]}" -pthread \
     -fsanitize=address,undefined \
@@ -86,6 +95,12 @@ printf '%s\n' 'Running actual BPF-header logic with map/clock mocks'
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     timeout 30s "$kernel_logic_binary"
+
+gcc "${common_flags[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer \
+    "$unit_dir/test_orchestra_execution.c" -o "$test_tmp_dir/test_execution"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    timeout 15s "$test_tmp_dir/test_execution"
 
 legacy_gcc_binary="$test_tmp_dir/test_orchestra_gcc_legacy"
 gcc "${common_flags[@]}" \

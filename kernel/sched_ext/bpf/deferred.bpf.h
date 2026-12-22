@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Bounded deadline queue drain and timer lifecycle. */
+#ifndef ORCHESTRA_DEFERRED_BPF_H
+#define ORCHESTRA_DEFERRED_BPF_H
+
+static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
+{
+    struct task_struct *p;
+    struct bridge_telemetry *global = global_tel();
+    uint32_t scanned = 0;
+
+    if (global)
+        tel_inc(&global->deferred_timer_tick_count);
+    bpf_rcu_read_lock();
+    bpf_for_each(scx_dsq, p, BRIDGE_DEFERRED_DSQ, 0) {
+        struct orchestra_task_identity id = task_identity(p);
+        struct bridge_task_state *state = get_task_state(&id, 0);
+        uint64_t generation = 0;
+        uint64_t eligible = 0;
+        uint64_t destination = SCX_DSQ_GLOBAL;
+        uint32_t action = ORCHESTRA_ACTION_RUN;
+        uint32_t old_flags = 0;
+        uint32_t old_cpu = ORCHESTRA_CPU_ANY;
+        uint32_t reason = BRIDGE_FALLBACK_MAP_ERROR;
+        int32_t cpu = -1;
+        int current = 0;
+
+        if (scanned++ >= BRIDGE_DEFER_SCAN_MAX)
+            break;
+        if (global)
+            tel_inc(&global->deferred_timer_scanned_count);
+        if (state) {
+            bpf_spin_lock(&state->lock);
+            generation = state->generation;
+            eligible = state->eligible_ns;
+            action = state->action;
+            old_flags = state->flags;
+            old_cpu = state->dispatched_cpu;
+            bpf_spin_unlock(&state->lock);
+            current = deferred_directive_is_current(
+                p, generation, action, eligible,
+                (old_flags & ORCHESTRA_TASK_STATE_F_POLICY) != 0, &reason);
+            if (current && !orchestra_controller_action_allowed_v10(
+                    orchestra_controller_read_state_v10(), action)) {
+                current = 0;
+                reason = BRIDGE_FALLBACK_CONTROLLER_OVERRIDE;
+            }
+        }
+        /* Revoke stale work promptly, including entries whose original
+         * eligibility deadline is still in the future. */
+        if (current && eligible > now) {
+            if (global)
+                tel_inc(&global->deferred_timer_future_count);
+            continue;
+        }
+        if (current) {
+            cpu = scx_bpf_pick_any_cpu(p->cpus_ptr, 0);
+            if (cpu >= 0 && cpu_allowed_online(p, (uint32_t)cpu))
+                destination = SCX_DSQ_LOCAL_ON | (uint32_t)cpu;
+            else {
+                current = 0;
+                reason = BRIDGE_FALLBACK_BAD_CPU;
+                if (global)
+                    tel_inc(&global->deferred_cpu_failure_count);
+            }
+        }
+        /* Publish the action before the move: another CPU can run the task
+         * immediately. Queue insertion is not execution evidence. */
+        if (!current)
+            record_fallback(&id, reason, 1);
+        if (state) {
+            bpf_spin_lock(&state->lock);
+            state->flags &= ~(BRIDGE_TASK_F_DEFERRED |
+                              BRIDGE_TASK_F_THROTTLED);
+            state->action = current ? action : ORCHESTRA_ACTION_RUN;
+            state->dispatched_cpu = current ? (uint32_t)cpu : ORCHESTRA_CPU_ANY;
+            bpf_spin_unlock(&state->lock);
+        }
+        if (!orchestra_dsq_move_from_dsq(BPF_FOR_EACH_ITER, p,
+                                         destination, 0)) {
+            /* A local destination can disappear during hotplug. */
+            current = 0;
+            reason = BRIDGE_FALLBACK_BAD_CPU;
+            record_fallback(&id, reason, 1);
+            if (state) {
+                bpf_spin_lock(&state->lock);
+                state->action = ORCHESTRA_ACTION_RUN;
+                state->dispatched_cpu = ORCHESTRA_CPU_ANY;
+                bpf_spin_unlock(&state->lock);
+            }
+            if (destination == SCX_DSQ_GLOBAL ||
+                !orchestra_dsq_move_from_dsq(BPF_FOR_EACH_ITER, p,
+                                             SCX_DSQ_GLOBAL, 0)) {
+                if (state) {
+                    bpf_spin_lock(&state->lock);
+                    state->flags = old_flags;
+                    state->action = action;
+                    state->dispatched_cpu = old_cpu;
+                    bpf_spin_unlock(&state->lock);
+                }
+                if (global)
+                    tel_inc(&global->deferred_release_failure_count);
+                continue;
+            }
+        }
+        if (action == ORCHESTRA_ACTION_SLEEP)
+            retire_released_sleep_directive(&id, generation);
+        record_dispatched(&id, generation,
+                          current ? action : ORCHESTRA_ACTION_RUN,
+                          current ? cpu : -1, ORCHESTRA_MIGRATE_V8_NONE);
+        if (global) {
+            tel_inc(&global->deferred_release_count);
+            if (!current)
+                tel_inc(&global->run_dispatched_count);
+        }
+        if (current)
+            scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
+    }
+    bpf_rcu_read_unlock();
+}
+
+static int deferred_timerfn(void *map, int *key, struct bpf_timer *timer)
+{
+    uint64_t now = bpf_ktime_get_ns();
+    (void)map;
+    (void)key;
+    /* The outer control loop is periodic even if global RUN stays busy.
+     * Separate calls bound stack depth without bypassing feedback gates. */
+    orchestra_coord_finalize_global_live(now);
+    orchestra_drain_deferred(now);
+    if (bpf_timer_start(timer, BRIDGE_DEFER_TICK_NS, 0) != 0)
+        scx_bpf_error("ORCHESTRA deferred timer re-arm failed");
+    return 0;
+}
+
+static ORCHESTRA_NOINLINE int orchestra_start_deferred_timer(uint32_t key)
+{
+    struct bridge_defer_timer *defer;
+    int ret;
+
+    defer = bpf_map_lookup_elem(&orch_defer_tmr, &key);
+    if (!defer)
+        return -ESRCH;
+    ret = bpf_timer_init(&defer->timer, &orch_defer_tmr, CLOCK_MONOTONIC);
+    if (ret)
+        return ret;
+    ret = bpf_timer_set_callback(&defer->timer, deferred_timerfn);
+    if (ret)
+        return ret;
+    return bpf_timer_start(&defer->timer, BRIDGE_DEFER_TICK_NS, 0);
+}
+
+#endif

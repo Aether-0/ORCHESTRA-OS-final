@@ -1,11 +1,13 @@
 # ORCHESTRA-OS developer guide
 
+See the [implementation guide](../architecture/MODULAR_RUNTIME.md) for module ownership and tests.
+
 ## Repository layout
 
 ```text
 kernel/sched_ext/       BPF scheduler, ABI headers, bridge, loader, scripts
-orchestra_paper_cpu_demo/ portable research/userspace implementation
-userspace/              stable boundary for future userspace services
+orchestra_paper_cpu_demo/ historical direct build and binary path
+userspace/runtime/      portable runtime modules and interfaces
 scripts/                build, capability, policy, install, and control CLI
 config/examples/        versioned policy examples
 examples/               documented smoke and workload examples
@@ -26,7 +28,7 @@ make                 # portable userspace build
 make check            # compiler, schema, script, and source checks
 make test             # unit and integration checks
 make bridge           # external bridge and loader build
-make product          # userspace plus bridge
+make product          # external runtime, bridge and optional loader
 make kernel-bpf       # target-matched external BPF build
 make clean
 make clean-product ORCHESTRA_BUILD_DIR=/var/tmp/orchestra-os-build-1234
@@ -46,7 +48,7 @@ through a new version; never change the meaning of an old field in place.
 Update, in order:
 
 1. the ABI header and static/source contract tests;
-2. the BPF map declaration and loader map specification;
+2. the shared map catalogue and its role-group boundaries;
 3. the bridge serializer/deserializer;
 4. userspace policy/telemetry schemas;
 5. documentation and migration notes;
@@ -54,10 +56,10 @@ Update, in order:
 
 ## BPF maps and callback boundaries
 
-The loader's map specification is the authoritative attach schema. It checks
-name, type, key size, value size, and capacity before loading and pins every
-map before struct_ops attach. New maps must be added to both the BPF object
-and `orchestra_loader.c`, with scoped cleanup and a source-level test.
+The shared `orchestra_maps.def` catalogue supplies the BPF declarations,
+bridge role IDs and loader specifications. The loader checks names, types,
+key and value sizes, and capacities before attach. Add each new public map
+to the appropriate ABI group and test its pin option and cleanup behavior.
 
 Callbacks should remain thin. Put state/policy/controller/action semantics in
 the canonical decision functions, and put only event-specific queue work in

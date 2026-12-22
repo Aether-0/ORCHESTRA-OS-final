@@ -186,7 +186,7 @@ echo "Building $BRIDGE"
 cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wformat=2 -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE \
     -I"$REPO_ROOT/kernel/sched_ext/include" \
-    "$REPO_ROOT/kernel/sched_ext/bridge/orchestra_bridge.c" \
+    "$REPO_ROOT/kernel/sched_ext/bridge"/src/*.c \
     -o "$BRIDGE" -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 
 echo "Building $LOADER"

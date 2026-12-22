@@ -13,87 +13,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "orchestra_bridge_abi_v2.h"
+#include "orchestra_map_schema.h"
 
-#define PIN_DIR  "/sys/fs/bpf/orchestra"
+#define PIN_DIR BRIDGE_PIN_DIR
 #define LINK_PATH PIN_DIR "/orchestra_sched"
 #define SCHED_EXT_STATE_PATH "/sys/kernel/sched_ext/state"
 #define SCHED_EXT_OPS_PATH "/sys/kernel/sched_ext/root/ops"
 #define ORCHESTRA_OPS_NAME "orchestra_scx_v8"
 #define ORCHESTRA_LEGACY_OPS_NAME "orchestra_scx_stage7"
 #define ORCHESTRA_OPS_MAP_NAME "orchestra_sched"
-
-struct loader_map_spec {
-    const char *name;
-    const char *path;
-    enum bpf_map_type type;
-    uint32_t key_size;
-    uint32_t value_size;
-    uint32_t max_entries;
-};
-
-#define MAP_PATH(name) PIN_DIR "/" name
-
-static const struct loader_map_spec map_specs[] = {
-    { BRIDGE_CTL_MAP_NAME, MAP_PATH(BRIDGE_CTL_MAP_NAME), BPF_MAP_TYPE_ARRAY,
-      sizeof(uint32_t), sizeof(struct bridge_control), 1 },
-    { BRIDGE_DIR_MAP_NAME, MAP_PATH(BRIDGE_DIR_MAP_NAME), BPF_MAP_TYPE_HASH,
-      sizeof(struct orchestra_task_identity), sizeof(struct bridge_directive),
-      BRIDGE_MAX_TASKS },
-    { BRIDGE_ID_MAP_NAME, MAP_PATH(BRIDGE_ID_MAP_NAME), BPF_MAP_TYPE_HASH,
-      sizeof(struct orchestra_pid_key), sizeof(struct bridge_identity_record),
-      BRIDGE_MAX_TASKS },
-    { BRIDGE_TASK_MAP_NAME, MAP_PATH(BRIDGE_TASK_MAP_NAME), BPF_MAP_TYPE_HASH,
-      sizeof(struct orchestra_task_identity), sizeof(struct bridge_task_state),
-      BRIDGE_MAX_TASKS },
-    { BRIDGE_TASK_TEL_MAP_NAME, MAP_PATH(BRIDGE_TASK_TEL_MAP_NAME),
-      BPF_MAP_TYPE_HASH, sizeof(struct orchestra_task_identity),
-      sizeof(struct bridge_task_telemetry), BRIDGE_MAX_TASKS },
-    { BRIDGE_TEL_MAP_NAME, MAP_PATH(BRIDGE_TEL_MAP_NAME), BPF_MAP_TYPE_ARRAY,
-      sizeof(uint32_t), sizeof(struct bridge_telemetry), 1 },
-    { BRIDGE_DEFER_MAP_NAME, MAP_PATH(BRIDGE_DEFER_MAP_NAME), BPF_MAP_TYPE_ARRAY,
-      sizeof(uint32_t), sizeof(struct bridge_defer_timer), 1 },
-    { BRIDGE_SIGNAL_MAP_NAME, MAP_PATH(BRIDGE_SIGNAL_MAP_NAME), BPF_MAP_TYPE_ARRAY,
-      sizeof(uint32_t), sizeof(struct bridge_signal_frame), 1 },
-    { BRIDGE_RUNTIME_V8_MAP_NAME, MAP_PATH(BRIDGE_RUNTIME_V8_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_runtime_state_v8), 1 },
-    { BRIDGE_POLICY_META_V8_MAP_NAME, MAP_PATH(BRIDGE_POLICY_META_V8_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_policy_meta_v8), 1 },
-    { BRIDGE_POLICY_ENTRY_V8_MAP_NAME, MAP_PATH(BRIDGE_POLICY_ENTRY_V8_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_policy_entry_v8),
-      ORCHESTRA_KERNEL_POLICY_ENTRY_COUNT },
-    { BRIDGE_TASK_V8_MAP_NAME, MAP_PATH(BRIDGE_TASK_V8_MAP_NAME),
-      BPF_MAP_TYPE_HASH, sizeof(struct orchestra_task_identity),
-      sizeof(struct orchestra_task_hot_v8), BRIDGE_MAX_TASKS },
-    { BRIDGE_DIAG_V8_MAP_NAME, MAP_PATH(BRIDGE_DIAG_V8_MAP_NAME),
-      BPF_MAP_TYPE_HASH, sizeof(struct orchestra_task_identity),
-      sizeof(struct orchestra_task_diag_v8), BRIDGE_MAX_TASKS },
-    { BRIDGE_TEL_V8_MAP_NAME, MAP_PATH(BRIDGE_TEL_V8_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_telemetry_v8), 1 },
-    { BRIDGE_COORD_V10_MAP_NAME, MAP_PATH(BRIDGE_COORD_V10_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_coordination_state_v10),
-      ORCHESTRA_COORD_MAP_ENTRY_COUNT },
-    { BRIDGE_COORD_CPU_V10_MAP_NAME, MAP_PATH(BRIDGE_COORD_CPU_V10_MAP_NAME),
-      BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_coord_cpu_v10), 1 },
-    { BRIDGE_CONTROLLER_V10_MAP_NAME, MAP_PATH(BRIDGE_CONTROLLER_V10_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_controller_state_v10), 1 },
-    { BRIDGE_CONTROLLER_TEL_V10_MAP_NAME,
-      MAP_PATH(BRIDGE_CONTROLLER_TEL_V10_MAP_NAME), BPF_MAP_TYPE_ARRAY,
-      sizeof(uint32_t), sizeof(struct orchestra_controller_telemetry_v10), 1 },
-    { BRIDGE_RUNTIME_V10_MAP_NAME, MAP_PATH(BRIDGE_RUNTIME_V10_MAP_NAME),
-      BPF_MAP_TYPE_ARRAY, sizeof(uint32_t),
-      sizeof(struct orchestra_runtime_state_v10), 1 },
-    { BRIDGE_TASK_COORD_V10_MAP_NAME, MAP_PATH(BRIDGE_TASK_COORD_V10_MAP_NAME),
-      BPF_MAP_TYPE_HASH, sizeof(struct orchestra_task_identity),
-      sizeof(struct orchestra_task_coord_v10), BRIDGE_MAX_TASKS },
-};
 
 static int ensure_pin_dir(void)
 {
@@ -247,7 +175,7 @@ static int detach_link_fd(int link_fd)
     return bpf_link_detach(link_fd);
 }
 
-static bool pinned_map_matches(const struct loader_map_spec *spec)
+static bool pinned_map_matches(const struct map_spec *spec)
 {
     struct bpf_map_info info;
     __u32 info_len = sizeof(info);
@@ -265,11 +193,7 @@ static bool pinned_map_matches(const struct loader_map_spec *spec)
         return false;
     memset(&info, 0, sizeof(info));
     matches = bpf_map_get_info_by_fd(fd, &info, &info_len) == 0 &&
-              strncmp((const char *)info.name, spec->name, BPF_OBJ_NAME_LEN) == 0 &&
-              info.type == (__u32)spec->type &&
-              info.key_size == spec->key_size &&
-              info.value_size == spec->value_size &&
-              info.max_entries == spec->max_entries;
+              orchestra_map_info_matches(&info, spec);
     close(fd);
     return matches;
 }
@@ -329,7 +253,7 @@ static bool validate_existing_pins(void)
 }
 
 static bool map_schema_matches(const struct bpf_map *map,
-                               const struct loader_map_spec *spec)
+                               const struct map_spec *spec)
 {
     return strcmp(bpf_map__name(map), spec->name) == 0 &&
            bpf_map__type(map) == spec->type &&

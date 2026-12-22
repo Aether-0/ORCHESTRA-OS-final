@@ -167,6 +167,62 @@ static void test_exact_map_schema(void)
            sizeof(struct orchestra_task_coord_v10));
 }
 
+static void test_map_catalogue_contract(void)
+{
+    /* Match ABI name constants against the actual BPF symbol spelling. */
+#define ORCHESTRA_MAP(role, symbol, abi, option, kind, k, v, cap) \
+    assert(strcmp(#symbol, abi) == 0);
+#include "orchestra_maps.def"
+#undef ORCHESTRA_MAP
+
+    for (enum map_role role = MAP_CONTROL; role < MAP_ROLE_COUNT; role++) {
+        const struct map_spec *spec = &map_specs[role];
+        struct options opts;
+        char *args[] = { "bridge", "--pin-maps", (char *)spec->id_option, "123" };
+        struct bpf_map_info info = {
+            .type = (uint32_t)spec->type,
+            .key_size = spec->key_size,
+            .value_size = spec->value_size,
+            .max_entries = spec->max_entries,
+        };
+        assert(strlen(spec->name) < sizeof(info.name));
+        memcpy(info.name, spec->name, strlen(spec->name) + 1);
+        assert(orchestra_map_info_matches(&info, spec));
+        assert(!orchestra_map_info_matches(NULL, spec));
+        assert(!orchestra_map_info_matches(&info, NULL));
+        info.value_size++;
+        assert(!orchestra_map_info_matches(&info, spec));
+        info.value_size--;
+        info.key_size++;
+        assert(!orchestra_map_info_matches(&info, spec));
+        info.key_size--;
+        info.type++;
+        assert(!orchestra_map_info_matches(&info, spec));
+        info.type--;
+        info.max_entries++;
+        assert(!orchestra_map_info_matches(&info, spec));
+        info.max_entries--;
+        info.name[0] ^= 1;
+        assert(!orchestra_map_info_matches(&info, spec));
+
+        assert(parse_options(4, args, &opts));
+        assert(opts.pin_maps && opts.map_ids[role] == 123);
+        for (enum map_role i = MAP_CONTROL; i < role; i++) {
+            assert(strcmp(map_specs[i].path, spec->path) != 0);
+            assert(strcmp(map_specs[i].id_option, spec->id_option) != 0);
+        }
+    }
+
+    struct options opts;
+    char *duplicate[] = { "bridge", "--pin-maps", "--control-map-id", "1",
+                          "--control-map-id", "2" };
+    char *conflict[] = { "bridge", "--policy-commit", "--policy-abort" };
+    char *unknown[] = { "bridge", "--pin-maps", "--other-map-id", "4" };
+    assert(!parse_options(6, duplicate, &opts));
+    assert(!parse_options(3, conflict, &opts));
+    assert(!parse_options(4, unknown, &opts));
+}
+
 static void test_signal_contract_helpers(void)
 {
     struct bridge_signal_frame first = {
@@ -295,6 +351,7 @@ int main(void)
     test_action_translation();
     test_abi_and_snapshot_comparison();
     test_exact_map_schema();
+    test_map_catalogue_contract();
     test_signal_contract_helpers();
     test_rt_policy_guard();
     test_cli_validation();

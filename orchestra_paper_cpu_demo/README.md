@@ -1,5 +1,7 @@
 # ORCHESTRA-OS paper-aligned real-CPU userspace prototype
 
+The [runtime modules](../userspace/README.md) implement this program. This directory retains the demo binary path and direct C build entry.
+
 This program exercises a paper-aligned ORCHESTRA control path with real Linux
 processes and hardware observations. Its maturity is **userspace-validated**
 only: Linux CFS/EEVDF still performs final dispatch, preemption, fairness, and

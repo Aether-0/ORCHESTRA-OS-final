@@ -1,5 +1,7 @@
 # ORCHESTRA-OS architecture
 
+For source ownership, see the [modular implementation guide](MODULAR_RUNTIME.md).
+
 ## Scope
 
 ORCHESTRA-OS is a single-host Linux scheduler prototype with a portable

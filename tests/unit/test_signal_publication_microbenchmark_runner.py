@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -81,6 +82,19 @@ def valid_measurement(mode: str = "generation_stamped") -> dict[str, object]:
 
 
 class SignalPublicationMicrobenchmarkRunnerTests(unittest.TestCase):
+    def test_runtime_source_changes_are_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            module = root / "userspace/runtime/publication.c"
+            module.parent.mkdir(parents=True)
+            module.write_text("first", encoding="utf-8")
+            before = runner.runtime_hashes(root)
+            self.assertIn("userspace/runtime/publication.c", before)
+            module.write_text("second", encoding="utf-8")
+            self.assertNotEqual(before, runner.runtime_hashes(root))
+            module.unlink()
+            self.assertNotEqual(before, runner.runtime_hashes(root))
+
     def test_bounded_reader_counts_include_requested_levels_when_available(self) -> None:
         self.assertEqual(runner.bounded_reader_counts(1, 8), (1,))
         self.assertEqual(runner.bounded_reader_counts(2, 8), (1, 2))

@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Read bounded binary requests and return one response per request. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+
+#include "stream.h"
+#include "publication.h"
+#include "validation.h"
+
+/* 1=record, 0=clean EOF before a record, -1=error/truncated record. */
+static int read_full_record(int fd, void *buffer, size_t size)
+{
+    uint8_t *cursor = buffer;
+    size_t offset = 0;
+
+    while (offset < size) {
+        ssize_t count = read(fd, cursor + offset, size - offset);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count == 0)
+            return offset == 0 ? 0 : -1;
+        if (count < 0)
+            return -1;
+        offset += (size_t)count;
+    }
+    return 1;
+}
+
+static bool write_full(int fd, const void *buffer, size_t size)
+{
+    const uint8_t *cursor = buffer;
+    size_t offset = 0;
+
+    while (offset < size) {
+        ssize_t count = write(fd, cursor + offset, size - offset);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return false;
+        offset += (size_t)count;
+    }
+    return true;
+}
+
+int stream_command(void)
+{
+    struct bridge_stream_request request;
+    int read_status;
+    uint64_t last_sequence = 0;
+
+    while ((read_status = read_full_record(STDIN_FILENO, &request,
+                                           sizeof(request))) == 1) {
+        struct bridge_stream_response response = {
+            .magic = BRIDGE_STREAM_MAGIC,
+            .abi_version = ORCHESTRA_ABI_VERSION,
+            .value_size = sizeof(response),
+            .sequence = request.sequence
+        };
+        struct options opts;
+        uint64_t generation = 0;
+
+        memset(&opts, 0, sizeof(opts));
+        opts.quiet = true;
+        opts.publish = true;
+        opts.action_set = true;
+        opts.target_set = true;
+        opts.target_cpu = ORCHESTRA_CPU_ANY;
+        opts.expiry_duration_ns = DEFAULT_EXPIRY_NS;
+        opts.lease_ns = DEFAULT_LEASE_NS;
+        opts.controller_state = ORCHESTRA_CTRL_NORMAL;
+        opts.policy_mode = ORCHESTRA_POLICY_EVALUATE;
+        if (request.magic != BRIDGE_STREAM_MAGIC ||
+            request.abi_version != ORCHESTRA_ABI_VERSION ||
+            request.value_size != sizeof(request) ||
+            request.sequence == 0 || request.sequence <= last_sequence ||
+            request.action >= ORCHESTRA_ACTION_COUNT ||
+            request.target_tid == 0 ||
+            request.controller_state >= ORCHESTRA_CTRL_COUNT ||
+            request.policy_mode >= ORCHESTRA_POLICY_COUNT ||
+            request.expiry_duration_ns == 0 ||
+            request.expiry_duration_ns > BRIDGE_EXPIRY_MAX_NS ||
+            ((request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) != 0 &&
+             !stream_signal_fields_valid(&request))) {
+            response.status = EXIT_ARGS;
+        } else {
+            last_sequence = request.sequence;
+            opts.action = (enum orchestra_action_id)request.action;
+            opts.target_tid = request.target_tid;
+            opts.target_cpu = request.target_cpu;
+            opts.slice_ns = request.slice_ns;
+            opts.not_before_ns = request.not_before_ns;
+            opts.throttle_period_ns = request.throttle_period_ns;
+            opts.throttle_budget_ns = request.throttle_budget_ns;
+            opts.expiry_duration_ns = request.expiry_duration_ns;
+            opts.controller_state = request.controller_state;
+            opts.policy_mode = request.policy_mode;
+            opts.policy_generation = request.policy_generation;
+            opts.controller_set = true;
+            opts.policy_mode_set = true;
+            opts.policy_generation_set = true;
+            opts.require_signal =
+                (request.stream_flags & BRIDGE_STREAM_F_REQUIRE_SIGNAL) != 0;
+            if ((request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) != 0) {
+                opts.signal_publish = true;
+                opts.signal_sequence = request.signal_sequence;
+                opts.signal_max_age_ns = request.signal_max_age_ns;
+                opts.signal_tier = request.signal_tier;
+                opts.signal_source_id = request.signal_source_id;
+                opts.signal_key_epoch = request.signal_key_epoch;
+                opts.signal_directive = request.signal_directive;
+                opts.signal_state_schema_version =
+                    request.signal_state_schema_version;
+                opts.signal_prediction_used = request.signal_prediction_used;
+                opts.signal_confidence_permille =
+                    request.signal_confidence_permille;
+                opts.signal_cpu_now_permille = request.signal_cpu_now_permille;
+                opts.signal_cpu_pred_permille = request.signal_cpu_pred_permille;
+                opts.signal_decision_cpu_permille =
+                    request.signal_decision_cpu_permille;
+                opts.signal_memory_pressure_permille =
+                    request.signal_memory_pressure_permille;
+                opts.signal_thermal_permille = request.signal_thermal_permille;
+                opts.signal_s1_permille = request.signal_s1_permille;
+                opts.signal_s2_permille = request.signal_s2_permille;
+                opts.signal_s3_permille = request.signal_s3_permille;
+                opts.signal_s4_permille = request.signal_s4_permille;
+                opts.signal_q_permille = request.signal_q_permille;
+                response.status = publish_signal(&opts);
+            } else {
+                response.status = EXIT_OK;
+            }
+            if (response.status == EXIT_OK)
+                response.status = publish_directive(&opts, &generation);
+            response.generation = generation;
+        }
+        if (!write_full(STDOUT_FILENO, &response, sizeof(response)))
+            return EXIT_PUB_FAIL;
+    }
+    return read_status == 0 ? EXIT_OK : EXIT_PUB_FAIL;
+}
