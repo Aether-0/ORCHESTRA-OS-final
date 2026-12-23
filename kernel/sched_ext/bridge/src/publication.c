@@ -64,6 +64,7 @@ int publish_directive(const struct options *opts,
     uint64_t policy_generation;
     int lock_fd = -1;
     int update_error = 0;
+    bool elapsed = false;
     int result = EXIT_PUB_FAIL;
 
     if (!scheduler_loaded()) {
@@ -72,7 +73,7 @@ int publish_directive(const struct options *opts,
     }
     if (!canonical_to_wire(opts->action, &wire_action))
         return EXIT_ACTION;
-    if (!open_runtime_maps(&maps, false)) {
+    if (!open_runtime_maps(&maps, opts->cursor != NULL)) {
         fprintf(stderr, "missing or ABI-incompatible bridge maps: %s\n", strerror(errno));
         return errno == EPROTO ? EXIT_SCHEMA : EXIT_MAP_MISSING;
     }
@@ -86,6 +87,19 @@ int publish_directive(const struct options *opts,
         fprintf(stderr, "invalid control ABI\n");
         result = EXIT_SCHEMA;
         goto out;
+    }
+    if (opts->cursor) {
+        uint32_t zero = 0;
+        struct bridge_signal_frame signal;
+        if (control.scheduler_epoch != opts->cursor->epoch ||
+            control.last_generation != opts->cursor->generation ||
+            bpf_lookup_raw(maps.fd[MAP_SIGNAL], &zero, &signal, BPF_F_LOCK) != 0 ||
+            signal.scheduler_epoch != control.scheduler_epoch ||
+            signal.sequence != opts->cursor->sequence) {
+            fprintf(stderr, "publisher changed during stream\n");
+            result = EXIT_PUB_FAIL;
+            goto out;
+        }
     }
     controller_state = opts->controller_set ? opts->controller_state :
         control.controller_state;
@@ -130,8 +144,14 @@ int publish_directive(const struct options *opts,
         result = EXIT_ACTION;
         goto out;
     }
-    if (opts->action == ORCHESTRA_ACTION_SLEEP &&
-        (opts->not_before_ns <= now || opts->not_before_ns - now > BRIDGE_SLEEP_MAX_NS)) {
+    elapsed = stream_sleep_elapsed(opts, now);
+    if (elapsed) {
+        /* Supersede the previous directive without extending an elapsed
+         * sleep. Keep the usual identity, signal and readback checks. */
+        wire_action = ORCHESTRA_ACTION_RUN;
+    } else if (opts->action == ORCHESTRA_ACTION_SLEEP &&
+               (opts->not_before_ns <= now ||
+                opts->not_before_ns - now > BRIDGE_SLEEP_MAX_NS)) {
         fprintf(stderr, "SLEEP not-before must be in the next five seconds\n");
         result = EXIT_ACTION;
         goto out;
@@ -161,7 +181,13 @@ int publish_directive(const struct options *opts,
     directive.action = wire_action;
     directive.target_cpu = opts->target_cpu;
     directive.slice_ns = opts->slice_ns;
-    directive.not_before_ns = opts->not_before_ns;
+    directive.not_before_ns = elapsed ? 0 : opts->not_before_ns;
+    if (elapsed) {
+        directive.target_cpu = ORCHESTRA_CPU_ANY;
+        directive.slice_ns = BRIDGE_SLICE_RUN_NS;
+        directive.throttle_period_ns = 0;
+        directive.throttle_budget_ns = 0;
+    }
     directive.throttle_period_ns = opts->throttle_period_ns;
     directive.throttle_budget_ns = opts->throttle_budget_ns;
     directive.expiry_ns = expiry;
@@ -260,13 +286,41 @@ int publish_directive(const struct options *opts,
                identity.start_boottime_ns, action_names[opts->action]);
     if (published_generation)
         *published_generation = directive.generation;
-    result = EXIT_OK;
+    if (opts->cursor)
+        opts->cursor->generation = directive.generation;
+    if (opts->ticket)
+        *opts->ticket = (struct stream_ticket) { identity, directive.generation,
+                                                (uint32_t)opts->action, wire_action };
+    result = elapsed ? BRIDGE_STREAM_SLEEP_ELAPSED : EXIT_OK;
 
 out:
     if (lock_fd >= 0)
         close(lock_fd);
     map_set_close(&maps);
     return result;
+}
+
+/* Translate a fresh controller's local sequence under the writer lock.
+ * Every subsequent frame must still follow this same epoch and writer.
+ * Explicit CLI and legacy streams keep strict absolute numbering. */
+static bool next_stream_signal(const struct stream_cursor *cursor,
+                               const struct bridge_signal_frame *existing,
+                               const struct bridge_control *control,
+                               uint64_t local, uint64_t *next)
+{
+    if (existing->scheduler_epoch != control->scheduler_epoch ||
+        !control->scheduler_epoch || !local)
+        return false;
+    if (!cursor) {
+        *next = local;
+        return local > existing->sequence;
+    }
+    if (cursor->epoch && (cursor->epoch != control->scheduler_epoch ||
+                          cursor->sequence != existing->sequence ||
+                          cursor->generation != control->last_generation))
+        return false;
+    uint64_t base = cursor->epoch ? cursor->offset : existing->sequence;
+    return checked_add_u64(base, local, next) && *next > existing->sequence;
 }
 
 int publish_signal(const struct options *opts)
@@ -321,9 +375,10 @@ int publish_signal(const struct options *opts)
     }
     previous_control = control;
     memset(&existing, 0, sizeof(existing));
-    if (bpf_lookup_raw(maps.fd[MAP_SIGNAL], &zero, &existing, BPF_F_LOCK) == 0 &&
-        existing.scheduler_epoch == control.scheduler_epoch &&
-        existing.sequence >= opts->signal_sequence) {
+    uint64_t sequence;
+    if (bpf_lookup_raw(maps.fd[MAP_SIGNAL], &zero, &existing, BPF_F_LOCK) != 0 ||
+        !next_stream_signal(opts->cursor, &existing, &control,
+                            opts->signal_sequence, &sequence)) {
         fprintf(stderr, "signal sequence must increase within scheduler epoch\n");
         result = EXIT_GEN_OVERFLOW;
         goto out;
@@ -347,7 +402,7 @@ int publish_signal(const struct options *opts)
     frame.tier = opts->signal_tier;
     frame.source_id = opts->signal_source_id;
     frame.scheduler_epoch = control.scheduler_epoch;
-    frame.sequence = opts->signal_sequence;
+    frame.sequence = sequence;
     frame.published_ns = now;
     frame.expires_ns = expiry;
     frame.key_epoch = opts->signal_key_epoch;
@@ -421,6 +476,12 @@ int publish_signal(const struct options *opts)
         errno = saved;
         fprintf(stderr, "final signal control publication failed\n");
         goto out;
+    }
+    if (opts->cursor) {
+        opts->cursor->offset = frame.sequence - opts->signal_sequence;
+        opts->cursor->epoch = control.scheduler_epoch;
+        opts->cursor->sequence = frame.sequence;
+        opts->cursor->generation = control.last_generation;
     }
     if (!opts->quiet)
         printf("published signal sequence=%" PRIu64 " epoch=%" PRIu64

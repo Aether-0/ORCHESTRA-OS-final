@@ -4,6 +4,10 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include "maps.h"
 #include <stdio.h>
 #include <unistd.h>
 
@@ -46,8 +50,40 @@ static bool write_full(int fd, const void *buffer, size_t size)
     return true;
 }
 
+/* Sample the preceding ticket just before replacement, or at EOF while
+ * worker identities are still alive. An unobserved generation stays zero. */
+#define STREAM_WORKER_LIMIT 64u
+static void report_ticket(const struct map_set *maps,
+                          const struct stream_cursor *cursor,
+                          const struct stream_ticket *ticket)
+{
+    struct bridge_task_telemetry t = {0};
+    if (!ticket->generation)
+        return;
+    if (bpf_lookup_raw(maps->fd[MAP_TASK_TELEMETRY], &ticket->identity,
+                       &t, BPF_F_LOCK) != 0 || t.generation != ticket->generation)
+        memset(&t, 0, sizeof(t));
+    fprintf(stderr, "OBS %" PRIu64 " %u %" PRIu64 " %" PRIu64
+            " %u %u %u %u %u %u %u %u %u %u\n",
+            cursor->epoch, ticket->identity.tid, ticket->identity.start_boottime_ns,
+            ticket->generation, ticket->requested, t.observed & 31u,
+            (t.observed >> 5) & 31u, (t.observed >> 10) & 31u,
+            (t.observed >> 15) & 31u, !!(t.observed & BRIDGE_OBS_FALLBACK),
+            !!(t.observed & BRIDGE_OBS_ERROR),
+            (t.observed & BRIDGE_OBS_REASON_MASK) >> BRIDGE_OBS_REASON_SHIFT,
+            ticket->published, !!(t.observed & BRIDGE_OBS_HINT_MISS));
+}
+
 int stream_command(void)
 {
+    struct stream_cursor cursor = {0};
+    struct stream_ticket tickets[STREAM_WORKER_LIMIT] = {0};
+    struct map_set observation_maps;
+    const char *audit = getenv("ORCHESTRA_OBSERVE");
+    bool observe = audit && strcmp(audit, "1") == 0;
+    bool observer_open = false;
+    int stream_fd = -1;
+    int result = EXIT_OK;
     struct bridge_stream_request request;
     int read_status;
     uint64_t last_sequence = 0;
@@ -65,6 +101,7 @@ int stream_command(void)
 
         memset(&opts, 0, sizeof(opts));
         opts.quiet = true;
+        opts.stream = true;
         opts.publish = true;
         opts.action_set = true;
         opts.target_set = true;
@@ -78,6 +115,11 @@ int stream_command(void)
             request.value_size != sizeof(request) ||
             request.sequence == 0 || request.sequence <= last_sequence ||
             request.action >= ORCHESTRA_ACTION_COUNT ||
+            (request.stream_flags & ~(BRIDGE_STREAM_F_PUBLISH_SIGNAL |
+              BRIDGE_STREAM_F_REQUIRE_SIGNAL | BRIDGE_STREAM_F_SESSION)) ||
+            ((request.stream_flags & BRIDGE_STREAM_F_SESSION) &&
+             !(request.stream_flags & BRIDGE_STREAM_F_REQUIRE_SIGNAL)) ||
+            (stream_fd >= 0 && !(request.stream_flags & BRIDGE_STREAM_F_SESSION)) ||
             request.target_tid == 0 ||
             request.controller_state >= ORCHESTRA_CTRL_COUNT ||
             request.policy_mode >= ORCHESTRA_POLICY_COUNT ||
@@ -87,6 +129,37 @@ int stream_command(void)
              !stream_signal_fields_valid(&request))) {
             response.status = EXIT_ARGS;
         } else {
+            if (request.stream_flags & BRIDGE_STREAM_F_SESSION) {
+                if (stream_fd < 0) {
+                    if (!(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) ||
+                        (stream_fd = acquire_stream_lock()) < 0) {
+                        fprintf(stderr, "cannot claim exclusive signal stream\n");
+                        result = EXIT_PERM;
+                        break;
+                    }
+                    if (observe) {
+                        observer_open = open_runtime_maps(&observation_maps, true);
+                        if (!observer_open) {
+                            result = EXIT_MAP_MISSING;
+                            break;
+                        }
+                    }
+                }
+                opts.cursor = &cursor;
+                if (observer_open) {
+                    unsigned i;
+                    for (i = 0; i < STREAM_WORKER_LIMIT; i++)
+                        if (!tickets[i].generation || tickets[i].identity.tid == request.target_tid)
+                            break;
+                    if (i == STREAM_WORKER_LIMIT) {
+                        result = EXIT_TASK;
+                        break;
+                    }
+                    report_ticket(&observation_maps, &cursor, &tickets[i]);
+                    tickets[i].generation = 0;
+                    opts.ticket = &tickets[i];
+                }
+            }
             last_sequence = request.sequence;
             opts.action = (enum orchestra_action_id)request.action;
             opts.target_tid = request.target_tid;
@@ -137,8 +210,17 @@ int stream_command(void)
                 response.status = publish_directive(&opts, &generation);
             response.generation = generation;
         }
-        if (!write_full(STDOUT_FILENO, &response, sizeof(response)))
-            return EXIT_PUB_FAIL;
+        if (!write_full(STDOUT_FILENO, &response, sizeof(response))) {
+            result = EXIT_PUB_FAIL;
+            break;
+        }
     }
-    return read_status == 0 ? EXIT_OK : EXIT_PUB_FAIL;
+    if (observer_open) {
+        for (unsigned i = 0; i < STREAM_WORKER_LIMIT; i++)
+            report_ticket(&observation_maps, &cursor, &tickets[i]);
+        map_set_close(&observation_maps);
+    }
+    if (stream_fd >= 0)
+        close(stream_fd);
+    return result != EXIT_OK ? result : (read_status == 0 ? EXIT_OK : EXIT_PUB_FAIL);
 }

@@ -51,6 +51,9 @@ struct orchestra_userspace_map_lock { uint32_t opaque; };
 #define BRIDGE_SLEEP_MAX_NS        UINT64_C(5000000000)
 #define BRIDGE_EXPIRY_MAX_NS       UINT64_C(60000000000)
 #define BRIDGE_LEASE_MAX_NS        UINT64_C(60000000000)
+/* Nonzero response for an elapsed stream deadline. A safe RUN was
+ * committed instead. Never count the original SLEEP as accepted. */
+#define BRIDGE_STREAM_SLEEP_ELAPSED 11
 #define BRIDGE_STREAM_MAGIC         0x4f525153u /* "ORQS" */
 #define BRIDGE_SIGNAL_SCALE         1000u
 #define BRIDGE_SIGNAL_MAX_AGE_NS    UINT64_C(5000000000)
@@ -62,6 +65,8 @@ struct orchestra_userspace_map_lock { uint32_t opaque; };
 /* Stream records may carry one signal frame before their directive. */
 #define BRIDGE_STREAM_F_PUBLISH_SIGNAL  (1u << 0)
 #define BRIDGE_STREAM_F_REQUIRE_SIGNAL  (1u << 1)
+/* Opt in to exclusive, restartable sequences for a local stream only. */
+#define BRIDGE_STREAM_F_SESSION         (1u << 2)
 
 /* A directive carrying this flag is fail-closed until a current signal frame
  * with the same scheduler/controller epoch is available. */
@@ -292,8 +297,27 @@ struct bridge_task_telemetry {
     uint32_t fallback_count;
     uint32_t error_count;
     uint32_t fallback_reason;
-    uint32_t reserved;
+    /* Formerly reserved. Five action bits per stage, reset on generation
+     * change. Older objects leave this zero and cannot attest execution. */
+    uint32_t observed;
 };
+
+#define BRIDGE_OBS_ACCEPTED   0u
+#define BRIDGE_OBS_DISPATCHED 5u
+#define BRIDGE_OBS_RUNNING   10u
+#define BRIDGE_OBS_EFFECTIVE 15u
+#define BRIDGE_OBS_FALLBACK  (1u << 20)
+#define BRIDGE_OBS_ERROR     (1u << 21)
+/* Keep the most recent nonzero reason even after a successful retry. */
+#define BRIDGE_OBS_REASON_SHIFT 22u
+#define BRIDGE_OBS_HINT_MISS (1u << 27)
+#define BRIDGE_OBS_REASON_MASK (31u << BRIDGE_OBS_REASON_SHIFT)
+
+static inline uint32_t bridge_observed_bit(uint32_t stage, uint32_t action)
+{
+    return action < ORCHESTRA_ACTION_COUNT && stage <= BRIDGE_OBS_EFFECTIVE
+        ? 1u << (stage + action) : 0u;
+}
 
 /* Global aggregate telemetry. Names describe the event actually observed. */
 struct bridge_telemetry {

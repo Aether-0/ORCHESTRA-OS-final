@@ -94,6 +94,51 @@ static void ordinary(void)
     assert(s->vtime == 9000000 && proc.scx.dsq_vtime == 9000000);
     run_for(1000);
     assert(s->vtime == 9001000);
+
+    /* One waiting peer does not force equal CPU time. Charge each
+     * interval exactly once, including when the keys become equal. */
+    proc.scx.flags = SCX_TASK_QUEUED;
+    orchestra_sched_running(&proc);
+    fair_head = &child;
+    child.scx.dsq_vtime = s->vtime + 2000000;
+    pulled = 0;
+    proc.se.sum_exec_runtime += 1000000;
+    orchestra_sched_dispatch(0, &proc);
+    assert(!pulled && proc.scx.slice && s->extensions == 1);
+    proc.scx.slice = 0;
+    proc.se.sum_exec_runtime += 1000000;
+    orchestra_sched_dispatch(0, &proc);
+    assert(pulled == ORCH_FAIR_DSQ && !proc.scx.slice);
+    orchestra_sched_stopping(&proc, true);
+    assert(s->vtime == child.scx.dsq_vtime);
+    orchestra_sched_running(&proc);
+    child.scx.dsq_vtime += 10000000;
+    proc.se.sum_exec_runtime += 50000;
+    orch_directives.value = directive;
+    pulled = 0;
+    orchestra_sched_dispatch(0, &proc);
+    assert(pulled == ORCH_FAIR_DSQ && !proc.scx.slice);
+    orch_directives.value = NULL;
+    struct cpumask elsewhere = { .bits = 2 };
+    child.cpus_ptr = &elsewhere;
+    pulled = 0;
+    orchestra_sched_dispatch(0, &proc);
+    assert(pulled == ORCH_FAIR_DSQ && !proc.scx.slice);
+    child.cpus_ptr = &online;
+    s->extensions = 8;
+    proc.se.sum_exec_runtime += 50000;
+    pulled = 0;
+    orchestra_sched_dispatch(0, &proc);
+    assert(!pulled && proc.scx.slice && s->extensions == 9);
+    proc.scx.slice = 0;
+    proc.se.sum_exec_runtime += 50000;
+    s->extensions = ORCH_FAIR_MAX_EXTENSIONS;
+    pulled = 0;
+    orchestra_sched_dispatch(0, &proc);
+    assert(pulled == ORCH_FAIR_DSQ && !proc.scx.slice);
+    orchestra_sched_stopping(&proc, true);
+    fair_head = NULL;
+    proc.scx.flags = 0;
 #else
     assert(!pulled && last_dsq == SCX_DSQ_GLOBAL);
     assert(last_slice == BRIDGE_SLICE_RUN_NS);
@@ -147,7 +192,11 @@ static void check_actions(void)
     u64 debt = s->vtime;
     issue(ORCHESTRA_ACTION_RUN, 0);
     run_for(200000);
+    assert(orch_task_tel.value->observed &
+           bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, ORCHESTRA_ACTION_RUN));
     issue(ORCHESTRA_ACTION_YIELD, 0);
+    assert(!(orch_task_tel.value->observed &
+             bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, ORCHESTRA_ACTION_RUN)));
     assert(last_slice == BRIDGE_SLICE_MIN_NS && s->vtime == debt + 200000);
     assert(proc.scx.dsq_vtime == s->vtime + BRIDGE_SLICE_MIN_NS);
     run_for(50000);
@@ -156,6 +205,12 @@ static void check_actions(void)
     cpu = 1;
     run_for(200000);
     assert(orch_telemetry.value->migrate_running_target_count == 1);
+    issue(ORCHESTRA_ACTION_MIGRATE, 0);
+    cpu = 0;
+    run_for(50000);
+    assert(orch_task_tel.value->observed & BRIDGE_OBS_HINT_MISS);
+    assert(!(orch_task_tel.value->observed & (BRIDGE_OBS_ERROR |
+             bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, ORCHESTRA_ACTION_MIGRATE))));
     online.bits = 1;
     kicked = -1;
     issue(ORCHESTRA_ACTION_MIGRATE, 0);
@@ -231,6 +286,16 @@ int main(void)
 #if ORCHESTRA_FAIR == 2
     check_actions();
 #endif
+    struct scx_exit_info exit_info = { .kind = SCX_EXIT_UNREG };
+    orchestra_sched_exit(&exit_info);
+    exit_info.kind = SCX_EXIT_SYSRQ;
+    orchestra_sched_exit(&exit_info);
+    assert(orch_telemetry.value->scheduler_error_count == 0);
+    exit_info.kind = SCX_EXIT_ERROR_BPF;
+    orchestra_sched_exit(&exit_info);
+    exit_info.kind = SCX_EXIT_ERROR_STALL;
+    orchestra_sched_exit(&exit_info);
+    assert(orch_telemetry.value->scheduler_error_count == 2);
     assert(!rcu && !held);
     printf("PASS native scheduler callbacks, mock kernel mode %d\n", ORCHESTRA_FAIR);
     return 0;

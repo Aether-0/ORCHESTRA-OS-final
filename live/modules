@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+dest=$1
+mkdir -p "$dest/mod"
+drivers=(xhci_pci ehci_pci ohci_pci uhci_hcd usbhid hid_generic hid_apple
+  hid_logitech_dj hid_logitech_hidpp hid_lenovo hid_multitouch i2c_hid_acpi
+  i2c_designware_platform intel_lpss_pci intel_lpss_acpi hid_microsoft
+  hid_chicony hid_asus hid_topseed hid_corsair hid_a4tech hid_steelseries hid_alps)
+for name in "${drivers[@]}"; do
+    modprobe -S "$KVER" -d "$R/tools" --show-depends "$name"
+done | awk '$1=="insmod" && !seen[$2]++{print $2}' |
+while read -r src; do
+    name=$(basename "$src" .xz)
+    xz -dc "$src" > "$dest/mod/$name"
+    echo "/mod/$name"
+done > "$dest/mod/list"

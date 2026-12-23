@@ -14,6 +14,7 @@ bool open_v8_maps(struct map_set *maps);
 bool write_control(int fd, const struct bridge_control *control);
 bool scheduler_loaded(void);
 int acquire_writer_lock(void);
+int acquire_stream_lock(void);
 int bpf_delete_raw(int fd, const void *key);
 int bpf_next_key_raw(int fd, const void *key, void *next_key);
 bool open_v10_maps(struct map_set *maps);

@@ -945,6 +945,17 @@ static bool test_s4_burst_basic_semantics(void) {
     CHECK(no_change.dominant_old_action == -1);
     CHECK(no_change.dominant_new_action == -1);
     CHECK(no_change.current_directive_valid);
+    /* Simulate a delayed rejection arriving between snapshot and CSV. */
+    CHECK(no_change.rejected_total == 0);
+    atomic_fetch_add(&workers.worker[0].rejected_frames, 1);
+    CHECK(no_change.rejected_total == 0);
+    coord_metrics_t delayed = compute_metrics(&workers, &frame, 0.0, 1000, &tracker);
+    CHECK(delayed.rejected_total == 1 && !delayed.current_directive_valid);
+    CHECK(!delayed.directive_transition_valid && !delayed.justified_changed_workers);
+    burst_tracker_record(&tracker, &frame, &delayed);
+    CHECK(!tracker.previous_directive_valid);
+    no_change = compute_metrics(&workers, &frame, 0.0, 1000, &tracker);
+    CHECK(no_change.current_directive_valid);
     burst_tracker_record(&tracker, &frame, &no_change);
 
     frame = test_valid_payload(UINT64_C(202));
@@ -1476,11 +1487,14 @@ static bool test_worker_sequence_completion_gate(void) {
 
     test_init_workers(&workers, 2);
     CHECK(!workers_completed_sequence(&workers, sequence));
+    CHECK(!workers_at_sequence(&workers, sequence, false));
 
     for (int index = 0; index < workers.worker_count; ++index) {
         test_set_worker_snapshot(&workers.worker[index], ACT_RUN, ACT_RUN,
                                  sequence, true, false, false);
     }
+    CHECK(workers_at_sequence(&workers, sequence, false));
+    CHECK(!workers_at_sequence(&workers, sequence + 1u, false));
     CHECK(!workers_completed_sequence(&workers, sequence));
 
     test_set_action_observation(&workers.worker[0], &observation, sequence);

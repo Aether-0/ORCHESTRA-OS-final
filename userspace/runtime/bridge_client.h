@@ -7,7 +7,7 @@
 bool canonical_action_to_wire(action_t action, uint32_t *wire_action);
 bool kernel_bridge_start(kernel_bridge_session_t *session,
                          const char *bridge_path);
-void kernel_bridge_stop(kernel_bridge_session_t *session);
+bool kernel_bridge_stop(kernel_bridge_session_t *session);
 bool publish_kernel_decisions(kernel_bridge_session_t *session,
                               worker_block_t *workers,
                               const pid_t pids[MAX_WORKERS],

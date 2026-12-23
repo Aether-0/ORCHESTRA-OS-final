@@ -299,8 +299,8 @@ bool read_worker_snapshot(const worker_state_t *ws, worker_snapshot_t *out) {
     return false;
 }
 
-static bool workers_completed_sequence(const worker_block_t *workers,
-                                       uint64_t sequence) {
+static bool workers_at_sequence(const worker_block_t *workers,
+                                uint64_t sequence, bool require_action) {
     int eligible = 0;
 
     for (int i = 0; i < workers->worker_count; ++i) {
@@ -309,12 +309,26 @@ static bool workers_completed_sequence(const worker_block_t *workers,
         if (!read_worker_snapshot(&workers->worker[i], &snapshot)) return false;
         if (snapshot.exempt_rt || !snapshot.alive) continue;
         eligible++;
-        if (snapshot.accepted_sequence != sequence ||
-            snapshot.action_sequence != sequence ||
-            !snapshot.action_attempted)
-            return false;
+        if (snapshot.accepted_sequence != sequence) return false;
+        if (require_action && (snapshot.action_sequence != sequence ||
+                               !snapshot.action_attempted)) return false;
     }
     return eligible > 0;
+}
+
+static bool workers_completed_sequence(const worker_block_t *workers,
+                                       uint64_t sequence) {
+    return workers_at_sequence(workers, sequence, true);
+}
+
+void wait_for_worker_decisions(const worker_block_t *workers,
+                               uint64_t sequence, uint64_t deadline_ns) {
+    const struct timespec pause = {.tv_sec = 0, .tv_nsec = 500000};
+
+    while (!stop_requested() && monotonic_ns() < deadline_ns) {
+        if (workers_at_sequence(workers, sequence, false)) return;
+        (void)nanosleep(&pause, NULL);
+    }
 }
 
 void wait_for_worker_sequence(const worker_block_t *workers,

@@ -344,8 +344,57 @@ static void test_cli_validation(void)
     assert(options.policy_abort);
 }
 
+static void test_elapsed_stream_sleep(void)
+{
+    struct options opts = { .stream = true, .require_signal = true,
+        .action = ORCHESTRA_ACTION_SLEEP, .not_before_ns = 100,
+        .expiry_duration_ns = 50 };
+    assert(!stream_sleep_elapsed(&opts, 99));
+    assert(stream_sleep_elapsed(&opts, 100));
+    assert(stream_sleep_elapsed(&opts, 149));
+    assert(!stream_sleep_elapsed(&opts, 150));
+    opts.expiry_duration_ns = UINT64_MAX;
+    assert(!stream_sleep_elapsed(&opts, 100 + BRIDGE_SIGNAL_MAX_AGE_NS));
+    opts.stream = false;
+    assert(!stream_sleep_elapsed(&opts, 101));
+    opts.stream = true;
+    opts.require_signal = false;
+    assert(!stream_sleep_elapsed(&opts, 101));
+    opts.require_signal = true;
+    opts.action = ORCHESTRA_ACTION_YIELD;
+    assert(!stream_sleep_elapsed(&opts, 101));
+    opts.action = ORCHESTRA_ACTION_SLEEP;
+    opts.not_before_ns = 0;
+    assert(!stream_sleep_elapsed(&opts, 101));
+}
+
+static void test_stream_resume(void)
+{
+    struct bridge_signal_frame signal = { .scheduler_epoch = 57, .sequence = 31 };
+    struct bridge_control control = { .scheduler_epoch = 57, .last_generation = 121 };
+    struct stream_cursor c = {0};
+    uint64_t next = 0;
+    assert(!next_stream_signal(NULL, &signal, &control, 1, &next));
+    assert(next_stream_signal(&c, &signal, &control, 1, &next) && next == 32);
+    c = (struct stream_cursor) { 57, 31, 32, 121 };
+    signal.sequence = 32;
+    assert(!next_stream_signal(&c, &signal, &control, 1, &next));
+    assert(next_stream_signal(&c, &signal, &control, 2, &next) && next == 33);
+    assert(!next_stream_signal(&c, &signal, &control, UINT64_MAX, &next));
+    control.last_generation++;
+    assert(!next_stream_signal(&c, &signal, &control, 2, &next));
+    control.last_generation--;
+    signal.sequence++;
+    assert(!next_stream_signal(&c, &signal, &control, 3, &next));
+    control.scheduler_epoch++;
+    assert(!next_stream_signal(&c, &signal, &control, 3, &next));
+    assert(!next_stream_signal(NULL, &signal, &control, 34, &next));
+}
+
 int main(void)
 {
+    test_stream_resume();
+    test_elapsed_stream_sleep();
     test_checked_parsing();
     test_proc_stat_parser();
     test_action_translation();

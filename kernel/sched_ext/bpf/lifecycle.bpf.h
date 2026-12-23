@@ -185,11 +185,13 @@ void BPF_STRUCT_OPS(orchestra_sched_exit, struct scx_exit_info *ei)
     if (!tel)
         return;
     tel_inc(&tel->unload_count);
-    if (ei && (ei->kind == SCX_EXIT_ERROR || ei->kind == SCX_EXIT_UNREG))
+    /* Linux groups user, operator and parent exits below the first
+     * error kind. Include BPF errors and watchdog stalls. */
+    if (ei && ei->kind >= SCX_EXIT_ERROR)
         tel_inc(&tel->scheduler_error_count);
 }
 
-s32 BPF_STRUCT_OPS(orchestra_sched_enable, struct task_struct *p)
+void BPF_STRUCT_OPS(orchestra_sched_enable, struct task_struct *p)
 {
     struct orchestra_pid_key key = { .tgid = p->tgid, .tid = p->pid };
     struct bridge_identity_record identity = {
@@ -206,7 +208,6 @@ s32 BPF_STRUCT_OPS(orchestra_sched_enable, struct task_struct *p)
         tel_inc(&tel->map_error_count);
     if (tel)
         tel_inc(&tel->task_enable_count);
-    return 0;
 }
 
 void BPF_STRUCT_OPS(orchestra_sched_disable, struct task_struct *p)

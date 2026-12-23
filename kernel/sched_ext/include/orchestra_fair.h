@@ -30,6 +30,7 @@ struct orch_service {
     uint32_t initialized;
     uint32_t running;
     uint32_t queued;
+    uint32_t extensions;
 };
 
 /* Order virtual times like the kernel's time_before64(), including rollover.
@@ -107,6 +108,7 @@ static __always_inline void orch_start(struct orch_service *s, uint64_t exec)
 {
     if (!s->running) {
         s->running = 1;
+        s->extensions = 0;
         s->last_exec = exec;
     }
     s->queued = 0;

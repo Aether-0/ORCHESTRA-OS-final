@@ -225,6 +225,7 @@ typedef struct {
     int counts[ACTION_COUNT];
     int eligible_workers;
     int accepted_workers;
+    uint64_t rejected_total;
     int fallback_workers;
     int action_attempt_count;
     int effective_action_success_count;
@@ -281,6 +282,7 @@ typedef struct {
     bool previous_directive_valid;
     action_t previous_directive;
     uint64_t previous_sequence;
+    uint64_t reported_rejections;
     burst_history_entry_t history[BURST_HISTORY_SIZE];
     size_t next_index;
 } burst_tracker_t;

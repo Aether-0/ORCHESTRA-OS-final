@@ -60,6 +60,17 @@ bool parse_u64(const char *text, uint64_t min, uint64_t max,
     return true;
 }
 
+/* Only a signal-bound stream may recover from a short transport delay.
+ * Direct CLI requests and malformed, zero or stale deadlines still fail. */
+bool stream_sleep_elapsed(const struct options *opts, uint64_t now)
+{
+    return opts->stream && opts->require_signal &&
+           opts->action == ORCHESTRA_ACTION_SLEEP && opts->not_before_ns &&
+           opts->not_before_ns <= now &&
+           now - opts->not_before_ns < opts->expiry_duration_ns &&
+           now - opts->not_before_ns < BRIDGE_SIGNAL_MAX_AGE_NS;
+}
+
 bool canonical_to_wire(enum orchestra_action_id action, uint32_t *wire)
 {
     if (!wire)
@@ -156,7 +167,8 @@ bool stream_signal_fields_valid(const struct bridge_stream_request *request)
     if (!request)
         return false;
     return (request->stream_flags &
-            ~(BRIDGE_STREAM_F_PUBLISH_SIGNAL | BRIDGE_STREAM_F_REQUIRE_SIGNAL)) == 0 &&
+            ~(BRIDGE_STREAM_F_PUBLISH_SIGNAL | BRIDGE_STREAM_F_REQUIRE_SIGNAL |
+              BRIDGE_STREAM_F_SESSION)) == 0 &&
            request->signal_sequence != 0 &&
            request->signal_max_age_ns != 0 &&
            request->signal_max_age_ns <= BRIDGE_SIGNAL_MAX_AGE_NS &&

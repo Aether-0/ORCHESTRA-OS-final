@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+mkdir -p iso/boot/grub
+cp "$K/vmlinuz" iso/boot/vmlinuz
+echo "ORCHESTRA RC2, Linux 7.3.4" >iso/boot/orchestra-rc2.id
+D=$R/tools/usr/lib/grub
+mods=(iso9660 part_gpt part_msdos fat normal linux configfile search search_fs_file test echo reboot)
+grub-mkimage -O i386-pc -d "$D/i386-pc" -p /boot/grub -c early.cfg -o out/core.img biosdisk "${mods[@]}"
+cat "$D/i386-pc/cdboot.img" out/core.img >iso/boot/grub/eltorito.img
+grub-mkimage -O x86_64-efi -d "$D/x86_64-efi" -p /boot/grub -c early.cfg -o out/BOOTX64.EFI "${mods[@]}" all_video efi_gop
+truncate -s 0 out/esp.img
+truncate -s 8M out/esp.img
+mkfs.vfat -n ORCH_EFI out/esp.img
+mmd -i out/esp.img ::/EFI ::/EFI/BOOT
+mcopy -i out/esp.img out/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+mkdir -p iso/EFI/BOOT
+cp out/BOOTX64.EFI iso/EFI/BOOT/

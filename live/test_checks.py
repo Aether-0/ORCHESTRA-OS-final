@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Test the live menu's fail-closed rules without attaching a scheduler."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parent
+project = root.parent if (root.parent / "userspace").is_dir() else root / "src/orchestra"
+source = (project / "userspace/runtime/report.c").read_text()
+heading = "tick," + source.split('printf("tick,', 1)[1].split(r'\n"', 1)[0]
+assert len(heading.split(",")) == 121
+awk = sys.argv[1:] or ["awk"]
+total = 0
+
+
+def run(script, texts, want, **vars_):
+    global total
+    with TemporaryDirectory() as d:
+        cmd = [*awk]
+        for name, value in vars_.items():
+            cmd.extend(["-v", f"{name}={value}"])
+        cmd.extend(["-f", str(root / script)])
+        for i, data in enumerate(texts):
+            path = Path(d) / str(i)
+            path.write_text(data)
+            cmd.append(str(path))
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=5)
+        total += 1
+        assert not result.stderr and result.returncode == want, (
+            total, result.returncode, result.stdout, result.stderr, want)
+
+
+def trace(n=30, header=heading, **changes):
+    rows = [header]
+    for i in range(1, n + 1):
+        cells = dict.fromkeys(heading.split(","), "0")
+        cells.update(tick=str(i), mode="orchestra", run="4", eligible_workers="4",
+                     metrics_schema="orchestra.paper_cpu.metrics/v7",
+                     action_attempt_count="4", effective_action_success_count="4",
+                     current_directive_valid="1")
+        if i == 1:
+            cells.update(changes)
+        rows.append(",".join(cells.values()))
+    return "\n".join(rows) + "\n"
+
+
+def check_csv(want, **changes):
+    run("validate.awk", [trace(**changes)], want, mode="orchestra", kernel=0)
+
+
+check_csv(0)
+check_csv(2, n=29)
+check_csv(2, action_attempt_count="3", effective_action_success_count="3")
+for changes in (dict(n=0), dict(n=1), dict(n=26), dict(n=32),
+                dict(header=heading.replace("tick,", "time,")), dict(tick="2"),
+                dict(metrics_schema="old"), dict(mode="baseline"), dict(run="3"),
+                dict(missed_deadlines="29"), dict(action_error_count="NaN"),
+                dict(rejected_frames="1"), dict(current_directive_valid="0"),
+                dict(action_error_count="1", effective_action_success_count="3"),
+                dict(eligible_workers="3"), dict(fallback_workers="1")):
+    check_csv(1, **changes)
+run("validate.awk", [trace().replace(",4,4,0,", ",0,0,0,")], 1, mode="orchestra", kernel=1)
+status = ("abi=2 epoch=4081 generation=120\n"
+          "signal sequence=30 epoch=4081\n"
+          "telemetry accepted=120 dispatched=120 running=120 deferred_release_fail=0 "
+          "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 stale_lease=0\n")
+obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in range(120))
+run("proof.awk", [status, obs], 0, frames=30)
+run("proof.awk", [status, obs.replace("3 8 8 8 8 0 0 0 3", "0 1 1 1 1 0 0 0 0")], 2,
+    frames=30)
+miss = obs.replace("3 8 8 8 8 0 0 0 3 0", "2 4 4 4 0 0 0 0 2 1", 1)
+run("proof.awk", [status, miss], 3, frames=30, trial="adaptive")
+run("proof.awk", [status, miss], 1, frames=30, trial="original")
+run("proof.awk", [status, miss.replace("0 0 0 0 2 1", "0 0 1 0 2 1", 1)], 1,
+    frames=30, trial="adaptive")
+for old, new in (("accepted=120", "accepted=0"), ("running=120", "running=0"),
+                 ("sequence=30", "sequence=29"), ("map_err=0", "map_err=1"),
+                 ("generation=120", "generation=119"), ("epoch=4081", "epoch=4082")):
+    run("proof.awk", [status.replace(old, new, 1), obs], 1, frames=30)
+for broken in ("", obs.split("\n", 1)[1], obs + obs.splitlines()[0] + "\n",
+               obs.replace(" 800 1 ", " 800 2 ", 1), obs.replace(" 800 ", " 808 ", 1),
+               obs.replace(" 8 8 8 8 ", " 8 8 0 0 ", 1), obs.replace(" 8 8 8 8 ", " 8 1 1 1 ", 1),
+               obs.replace(" 0 0 0 3", " 0 1 0 3", 1), obs.replace(" 4081 ", " 4082 ", 1),
+               obs.replace(" 0 0 0 3", " 0 0 0 1", 1)):
+    run("proof.awk", [status, broken], 1, frames=30)
+print(f"PASS {total} live trace and execution checks using {' '.join(awk)}")

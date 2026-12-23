@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=linux LC_ALL=C
+umask 077
+/bin/busybox --install -s /bin
+mount -t devtmpfs -o nosuid devtmpfs /dev
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t tmpfs -o nosuid,nodev,noexec,size=96m tmpfs /run
+mkdir -p /run/lock /run/results
+mount -t bpf -o nosuid,nodev,noexec bpf /sys/fs/bpf
+hostname orchestra-live
+echo "ORCHESTRA-OS   |   Starting keyboard and verifying files..."
+cd /
+if ! sha256sum -cs /etc/SHA256SUMS; then
+    echo "File check failed. Write the verified image again. Powering off."
+    sleep 15
+    poweroff -f
+    while :; do sleep 5; done
+fi
+while read -r mod; do
+    insmod "$mod" 2>>/run/modules.log || echo "$mod unavailable" >>/run/modules.log
+done </mod/list
+if grep -q 'lab.serial=1' /proc/cmdline; then
+    exec </dev/ttyS0 >/dev/ttyS0 2>&1
+    exec 3>/dev/null
+else
+    exec </dev/tty1 >/dev/tty1 2>&1
+    # Mirror short test results only on QEMU's emulated serial console.
+    if grep -qs '^QEMU$' /sys/class/dmi/id/sys_vendor && [ -c /dev/ttyS0 ]; then
+        exec 3>/dev/ttyS0
+    else
+        exec 3>/dev/null
+    fi
+fi
+stty sane -isig
+cd /run/results
+while :; do
+    /bin/sh /bin/lab
+    echo "Test console restarted. Check scheduler state before continuing."
+    sleep 2
+done

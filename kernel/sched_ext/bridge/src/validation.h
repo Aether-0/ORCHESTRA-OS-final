@@ -12,6 +12,7 @@ bool valid_policy_meta_v8(const struct orchestra_policy_meta_v8 *meta,
                           uint64_t epoch);
 bool next_policy_generation(uint64_t current, uint64_t *next);
 bool checked_add_u64(uint64_t a, uint64_t b, uint64_t *out);
+bool stream_sleep_elapsed(const struct options *opts, uint64_t now);
 bool canonical_to_wire(enum orchestra_action_id action, uint32_t *wire);
 bool directive_equal(const struct bridge_directive *a,
                      const struct bridge_directive *b);

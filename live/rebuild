@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run in a fresh copy of this kit on Debian 13 amd64 as an ordinary user.
+set -euo pipefail
+cd "$(dirname "$0")"
+for d in tools shared vmdata live iso; do
+    if [ -e "$d" ]; then echo "Please rebuild in a fresh directory ($d exists)" >&2; exit 1; fi
+done
+mkdir -p tools shared vmdata tests data out src
+cache=${DEB_CACHE:-"$PWD/data/archives"}
+mkdir -p "$cache"
+while IFS=$'\t' read -r name version source digest url; do
+    [ "$name" != binary ] || continue
+    [[ $url == https://deb.debian.org/debian/pool/* ]] || exit 1
+    f="$cache/${url##*/}"
+    if [ ! -f "$f" ]; then
+        curl -fLsS --retry 2 -o "$f.part" "$url"
+        echo "$digest  $f.part" | sha256sum -c -
+        mv "$f.part" "$f"
+    fi
+    echo "$digest  $f" | sha256sum -c -
+    dpkg-deb -x "$f" tools
+done <packages.tsv
+ln -s usr/lib tools/lib
+ln -sf clang-19 tools/usr/bin/clang
+for part in aio burn capstone clang-cpp daxctl devmapper efiboot efivar fdt isoburn isofs jte ndctl pmem slirp uring uring-ffi vdeplug vdeplug_mod; do
+    for f in "$PWD"/tools/usr/lib/x86_64-linux-gnu/lib"$part".so*; do
+        if [ -e "$f" ]; then ln -sf "$f" shared/; fi
+    done
+done
+cp -as "$PWD"/tools/usr/share/qemu/. vmdata/
+cp -asf "$PWD"/tools/usr/share/seabios/. vmdata/
+. ./env
+depmod -b "$R/tools" "$KVER"
+tar -xJf tools/usr/src/linux-source-7.3.tar.xz -C src \
+   linux-source-7.3/{scripts/bpf_doc.py,scripts/extract-vmlinux,tools/include,tools/lib/bpf,tools/sched_ext/include,include/uapi,arch/x86/include/uapi}
+sh "$KS/scripts/extract-vmlinux" "$K/vmlinuz" >data/vmlinux
+bpftool btf dump file data/vmlinux format c >out/vmlinux.h
+bash build-bpf
+bash build-user
+bash mkgrub
+bash notices
+bash mkiso
+sha256sum out/ORCHESTRA-OS-RC2-amd64.iso

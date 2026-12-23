@@ -69,6 +69,14 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     state->flags |= BRIDGE_TASK_F_RUNNING;
     bpf_spin_unlock(&state->lock);
     bpf_spin_lock(&task_tel->lock);
+    /* Observe running only after a matching dispatch. Never credit a
+     * previous generation when the command changes during a callback. */
+    if (task_tel->generation != state_generation || task_tel->action != action) {
+        bpf_spin_unlock(&task_tel->lock);
+        return;
+    }
+    uint32_t prior_effective = task_tel->effective_count;
+    uint32_t prior_errors = task_tel->error_count;
     task_tel->actual_cpu = cpu;
     task_tel->running_ns = now;
     task_tel->running_count++;
@@ -97,6 +105,21 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     default:
         task_tel->error_count++;
         break;
+    }
+    if (task_tel->observed & bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action)) {
+        task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_RUNNING, action);
+        if (task_tel->effective_count != prior_effective)
+            task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, action);
+        if (task_tel->error_count != prior_errors) {
+#if ORCHESTRA_FAIR == 2
+            /* The shared DSQ honours service order. An idle CPU kick
+             * expresses a preference only. Keep the miss observable and
+             * never give a migration credit for running elsewhere. */
+            task_tel->observed |= migrate_other ? BRIDGE_OBS_HINT_MISS : BRIDGE_OBS_ERROR;
+#else
+            task_tel->observed |= BRIDGE_OBS_ERROR;
+#endif
+        }
     }
     bpf_spin_unlock(&task_tel->lock);
     if (tel && migrate_target)

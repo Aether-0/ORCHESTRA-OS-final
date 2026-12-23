@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+bash guest-base live
+test -s live/mod/list || bash modules live
+cp init live/init
+cp lab proof.awk validate.awk live/bin/
+chmod 755 live/{init,bin/lab}
+busybox sh -n live/init
+busybox sh -n live/bin/lab
+(cd live && sha256sum bin/{busybox,orchestra*,fixed_work,fair_service,lab,proof.awk,validate.awk} lib/* lib64/* opt/orchestra/*/* mod/* >etc/SHA256SUMS)
+python3 pack.py live >out/live.cpio
+zstd -qf -9 out/live.cpio -o iso/boot/live.zst
+cp grub.cfg iso/boot/grub/
+grub-script-check iso/boot/grub/grub.cfg
+(cd iso && sha256sum boot/{live.zst,vmlinuz,grub/grub.cfg} EFI/BOOT/BOOTX64.EFI >SHA256SUMS)
+xorriso -as mkisofs -R -J -V ORCHESTRA_LIVE -o "$OUT/ORCHESTRA-OS-RC2-amd64.iso" \
+ --grub2-mbr "$R/tools/usr/lib/grub/i386-pc/boot_hybrid.img" \
+ --protective-msdos-label -partition_offset 16 \
+ -append_partition 2 0xef out/esp.img -appended_part_as_gpt \
+ -iso_mbr_part_type a2a0d0ebe5b9334487c068b6b72699c7 \
+ -c boot.catalog -b boot/grub/eltorito.img -no-emul-boot -boot-load-size 4 \
+ -boot-info-table --grub2-boot-info -eltorito-alt-boot \
+ -e '--interval:appended_partition_2:all::' -no-emul-boot iso

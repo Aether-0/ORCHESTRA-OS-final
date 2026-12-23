@@ -252,7 +252,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                                             memory_order_relaxed) == 0;
                 observation = (action_observation_t) {
                     .selected_action = action_snapshot.action,
-                    .action_attempted = accepted,
+                    .action_attempted = true,
                     .action_attempt_result = accepted
                         ? ACTION_ATTEMPT_SUCCEEDED : ACTION_ATTEMPT_FAILED,
                     .action_errno = accepted ? 0 : EIO,
