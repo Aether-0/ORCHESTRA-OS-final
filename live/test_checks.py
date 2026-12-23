@@ -15,7 +15,7 @@ awk = sys.argv[1:] or ["awk"]
 total = 0
 
 
-def run(script, texts, want, **vars_):
+def run(script, texts, want, *, reason=None, **vars_):
     global total
     with TemporaryDirectory() as d:
         cmd = [*awk]
@@ -30,6 +30,8 @@ def run(script, texts, want, **vars_):
         total += 1
         assert not result.stderr and result.returncode == want, (
             total, result.returncode, result.stdout, result.stderr, want)
+        if reason:
+            assert "Check failed - " + reason in result.stdout, result.stdout
 
 
 def trace(n=30, header=heading, **changes):
@@ -70,8 +72,14 @@ obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in
 throttled = trace().replace(",4,0,0,0,0,4,", ",0,0,0,4,0,4,")
 hinted = throttled.replace(",0,0,0,4,0,4,", ",0,0,1,3,0,4,", 1)
 run("proof.awk", [status, obs, throttled], 0, frames=30)
-run("proof.awk", [status, obs], 1, frames=30)
-run("proof.awk", [status, obs, trace()], 1, frames=30)
+run("proof.awk", [status, obs], 1, frames=30, reason="incomplete trial totals")
+run("proof.awk", [status.replace("bad_cpu=0", "bad_cpu=2"), obs, throttled],
+    1, frames=30, reason="telemetry bad_cpu=2")
+run("proof.awk", [status, obs.replace(" 8 8 8 8 ", " 8 8 0 0 ", 1), throttled],
+    1, frames=30, reason="no execution at generation 1")
+run("proof.awk", [status, obs.replace(" 0 0 0 3", " 0 1 0 3", 1), throttled],
+    1, frames=30, reason="execution error at generation 1")
+run("proof.awk", [status, obs, trace()], 1, frames=30, reason="request counts differ at frame 1")
 run("proof.awk", [status, obs, throttled.rsplit("\n", 2)[0]], 1, frames=30)
 run("proof.awk", [status, obs.replace("3 8 8 8 8 0 0 0 3", "0 1 1 1 1 0 0 0 0"), trace()], 2,
     frames=30)

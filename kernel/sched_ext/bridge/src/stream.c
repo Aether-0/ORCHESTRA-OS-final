@@ -10,6 +10,7 @@
 #include "maps.h"
 #include <stdio.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "stream.h"
 #include "publication.h"
@@ -53,15 +54,45 @@ static bool write_full(int fd, const void *buffer, size_t size)
 /* Sample the preceding ticket just before replacement, or at EOF while
  * worker identities are still alive. An unobserved generation stays zero. */
 #define STREAM_WORKER_LIMIT 64u
+/* At clean EOF the controller still has live workers, but the last
+ * publication can precede its first running callback. Share one budget
+ * across the entire final batch, well within the 200 ms shutdown grace.
+ * Never sleep in the publication path or manufacture missing evidence. */
+#define OBSERVATION_GRACE_NS UINT64_C(40000000)
+static bool await_execution(uint64_t start, uint64_t now,
+                            const struct stream_ticket *ticket,
+                            const struct bridge_task_telemetry *t)
+{
+    if (!start || now < start || now - start >= OBSERVATION_GRACE_NS ||
+        t->generation > ticket->generation)
+        return false;
+    if (t->generation != ticket->generation)
+        return true;
+    return !(t->observed & (BRIDGE_OBS_ERROR | BRIDGE_OBS_HINT_MISS |
+                            (31u << BRIDGE_OBS_RUNNING)));
+}
+
 static void report_ticket(const struct map_set *maps,
                           const struct stream_cursor *cursor,
-                          const struct stream_ticket *ticket)
+                          const struct stream_ticket *ticket, uint64_t drain_start)
 {
     struct bridge_task_telemetry t = {0};
     if (!ticket->generation)
         return;
-    if (bpf_lookup_raw(maps->fd[MAP_TASK_TELEMETRY], &ticket->identity,
-                       &t, BPF_F_LOCK) != 0 || t.generation != ticket->generation)
+    for (;;) {
+        uint64_t now;
+        struct timespec pause = { .tv_nsec = 1000000 };
+        if (bpf_lookup_raw(maps->fd[MAP_TASK_TELEMETRY], &ticket->identity,
+                           &t, BPF_F_LOCK) != 0) {
+            memset(&t, 0, sizeof(t));
+            if (errno != ENOENT) break;
+        }
+        if (!drain_start || !monotonic_ns(&now) ||
+            !await_execution(drain_start, now, ticket, &t) ||
+            nanosleep(&pause, NULL) != 0)
+            break;
+    }
+    if (t.generation != ticket->generation)
         memset(&t, 0, sizeof(t));
     fprintf(stderr, "OBS %" PRIu64 " %u %" PRIu64 " %" PRIu64
             " %u %u %u %u %u %u %u %u %u %u\n",
@@ -155,7 +186,7 @@ int stream_command(void)
                         result = EXIT_TASK;
                         break;
                     }
-                    report_ticket(&observation_maps, &cursor, &tickets[i]);
+                    report_ticket(&observation_maps, &cursor, &tickets[i], 0);
                     tickets[i].generation = 0;
                     opts.ticket = &tickets[i];
                 }
@@ -216,8 +247,11 @@ int stream_command(void)
         }
     }
     if (observer_open) {
+        uint64_t drain_start = 0;
+        if (result == EXIT_OK && read_status == 0)
+            (void)monotonic_ns(&drain_start);
         for (unsigned i = 0; i < STREAM_WORKER_LIMIT; i++)
-            report_ticket(&observation_maps, &cursor, &tickets[i]);
+            report_ticket(&observation_maps, &cursor, &tickets[i], drain_start);
         map_set_close(&observation_maps);
     }
     if (stream_fd >= 0)

@@ -70,7 +70,11 @@ The sanitizer VM enables it. Check all 13 case results.
   within five percentage points. These are short experiment thresholds.
 - Tests 4 and 5 use a fresh attach. With ORCHESTRA_OBSERVE=1 the bridge
   samples the previous generation before replacement and the last one
-  at EOF, while worker identities are still alive. Each OBS line contains
+  at EOF, while worker identities are still alive. At clean EOF only, a
+  shared 40 ms budget lets the last callbacks finish before sampling.
+  A timeout never counts as execution. The menu prints the first failed
+  check, including a frame or generation number when available.
+  Each OBS line contains
   the epoch, TID, start time, generation, requested action, accepted
   action mask after policy adjustment, dispatch mask, running mask,
   effective mask, fallback flag, execution error flag, most recent
