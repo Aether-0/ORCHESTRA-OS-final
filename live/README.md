@@ -64,6 +64,9 @@ The sanitizer VM enables it. Check all 13 case results.
   rejects a short or malformed trace, a changed schema, insufficient
   coverage, a bridge failure and an unexpected scheduler owner. Timing
   deviations and incomplete acknowledgments within the safety limits warn.
+  Both modes measure the worker response interval from actual publication.
+  The absolute timer still counts missed ticks. The first failed metric
+  or evidence check is printed before the menu returns.
 - Test 3 compares nice 0 with +5 and +19 on one CPU. Both tasks must
   receive CPU time. The normal-weight worker should get 65–85% and at
   least 96%, respectively. The Linux and ORCHESTRA shares must agree

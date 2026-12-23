@@ -44,6 +44,18 @@ gcc -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
 timeout 15s "$PUBLICATION_INTEGRATION_BIN"
 timeout 50s python3 "$SCRIPT_DIR/test_runtime_failures.py" "$BIN"
 
+# A missed publication deadline must remain visible without instantly
+# sampling the newly published frame before any worker can accept it.
+gcc -O2 -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
+    -Wformat=2 -Werror -Wl,--wrap=clock_nanosleep -o "$TEST_DIR/delayed" \
+    "$RUNTIME"/*.c "$SCRIPT_DIR/test_delayed_tick.c" -lm
+timeout 10s "$TEST_DIR/delayed" --workers 4 --rt-exempt 0 --calibration 1 \
+    --duration 1 --mode orchestra --interval-ms 200 --seed 42 \
+    >"$TEST_DIR/delayed.csv" 2>"$TEST_DIR/delayed.log"
+awk -F, 'NR==2 {ok=($1==1 && $9>=99 && $40>=1 && $46==4 && $79==1)}
+          END {exit !ok}' "$TEST_DIR/delayed.csv"
+echo "PASS delayed tick reported with all four worker acknowledgments"
+
 PYTHONPYCACHEPREFIX="$TEST_DIR/pycache" \
     python3 "$SCRIPT_DIR/test_validate_paper_cpu_csv.py"
 

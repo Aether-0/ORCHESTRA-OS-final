@@ -53,6 +53,10 @@ def check_csv(want, **changes):
 
 
 check_csv(0)
+run("validate.awk", [trace(current_directive_valid="0")], 1,
+    mode="orchestra", kernel=0, reason="incomplete directive at frame 1")
+run("validate.awk", [trace(n=26)], 1, mode="orchestra", kernel=0,
+    reason="frame count or deadlines out of range")
 check_csv(2, n=29)
 check_csv(2, action_attempt_count="3", effective_action_success_count="3")
 for changes in (dict(n=0), dict(n=1), dict(n=26), dict(n=32),

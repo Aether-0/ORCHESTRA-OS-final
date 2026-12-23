@@ -273,25 +273,19 @@ int run_experiment(const run_options_t *opts) {
         }
         tick = candidate_sequence;
 
-        /* A kernel worker cannot acknowledge a directive until the bridge
-         * has published it. Start as soon as all decisions are visible,
-         * leaving the rest of this interval for publication and execution. */
-        if (kernel_session.active)
-            /* A delayed timer can wake after the nominal half tick.
-             * Bound this wait from publication, not the stale timer. The
-             * absolute schedule below still accounts for every missed tick. */
-            wait_for_worker_decisions(workers, applied.sequence,
-                                      applied.monotonic_ns + interval_ns / 2u);
-        else
-            sleep_until_ns(next_publish_ns + interval_ns / 2u);
-        /* Worker actions are asynchronous. Give every eligible worker the
-         * remainder of this publication interval to complete the current
-         * sequence before taking the coordination snapshot. A genuinely late
-         * worker remains incomplete and is reflected by S1/S2 and deadline
-         * telemetry; the wait never crosses the next publication deadline. */
-        if (!kernel_session.active && !tamper)
-            wait_for_worker_sequence(workers, applied.sequence,
-                                     next_publish_ns + interval_ns * 9u / 10u);
+        /* The nominal timer can already be in the past when the frame
+         * is published. Give both backends time relative to this frame.
+         * Preserve the absolute cadence below so late ticks are counted. */
+        uint64_t half_tick = applied.monotonic_ns + interval_ns / 2u;
+        uint64_t sample_deadline = applied.monotonic_ns + interval_ns * 9u / 10u;
+        if (kernel_session.active) {
+            /* A worker can only acknowledge after bridge publication. */
+            wait_for_worker_decisions(workers, applied.sequence, half_tick);
+        } else {
+            sleep_until_ns(half_tick);
+            if (!tamper)
+                wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
+        }
 
         double metric_forecast_error = mode == MODE_BASELINE ? 0.0 : forecast_error;
         coord_metrics_t metrics = compute_metrics(workers, &applied,
@@ -313,8 +307,7 @@ int run_experiment(const run_options_t *opts) {
         if (kernel_session.active) {
             /* The first snapshot feeds the controller. Give workers time
              * to acknowledge the reply before collecting this CSV row. */
-            wait_for_worker_sequence(workers, applied.sequence,
-                                     applied.monotonic_ns + interval_ns * 9u / 10u);
+            wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
             metrics = compute_metrics(workers, &applied, metric_forecast_error,
                                       interval_ms, &burst_tracker);
         }
