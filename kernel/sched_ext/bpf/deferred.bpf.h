@@ -17,9 +17,8 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
         struct bridge_task_state *state = get_task_state(&id, 0);
         uint64_t generation = 0;
         uint64_t eligible = 0;
-#if ORCHESTRA_FAIR
         uint64_t enqueued = 0;
-#else
+#if !ORCHESTRA_FAIR
         uint64_t destination = SCX_DSQ_GLOBAL;
 #endif
         uint32_t action = ORCHESTRA_ACTION_RUN;
@@ -40,9 +39,7 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
             action = state->action;
             old_flags = state->flags;
             old_cpu = state->dispatched_cpu;
-#if ORCHESTRA_FAIR
             enqueued = state->last_enqueue_ns;
-#endif
             bpf_spin_unlock(&state->lock);
             current = deferred_directive_is_current(
                 p, generation, action, eligible,
@@ -81,11 +78,8 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
 #endif
         /* Publish the action before the move: another CPU can run the task
          * immediately. Queue insertion is not execution evidence. */
-        if (!current)
-            record_fallback(&id, reason, 1);
         if (state) {
             bpf_spin_lock(&state->lock);
-#if ORCHESTRA_FAIR
             /* A property change can re-enqueue this task while its earlier
              * directive is being checked. Never overwrite the new epoch. */
             if (state->generation != generation ||
@@ -95,7 +89,6 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
                 bpf_spin_unlock(&state->lock);
                 continue;
             }
-#endif
             state->flags &= ~(BRIDGE_TASK_F_DEFERRED |
                               BRIDGE_TASK_F_THROTTLED);
             state->action = current ? action : ORCHESTRA_ACTION_RUN;
@@ -106,6 +99,8 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
 #endif
             bpf_spin_unlock(&state->lock);
         }
+        if (!current)
+            record_fallback(&id, reason, 1);
 #if ORCHESTRA_FAIR
         if (!fair_release(BPF_FOR_EACH_ITER, p, current, eligible, now)) {
             if (state) {
@@ -130,21 +125,33 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
             /* A local destination can disappear during hotplug. */
             current = 0;
             reason = BRIDGE_FALLBACK_BAD_CPU;
-            record_fallback(&id, reason, 1);
             if (state) {
                 bpf_spin_lock(&state->lock);
+                if (state->generation != generation ||
+                    state->last_enqueue_ns != enqueued ||
+                    state->eligible_ns != eligible ||
+                    (state->flags & BRIDGE_TASK_F_RUNNING)) {
+                    bpf_spin_unlock(&state->lock);
+                    continue;
+                }
                 state->action = ORCHESTRA_ACTION_RUN;
                 state->dispatched_cpu = ORCHESTRA_CPU_ANY;
                 bpf_spin_unlock(&state->lock);
             }
+            record_fallback(&id, reason, 1);
             if (destination == SCX_DSQ_GLOBAL ||
                 !orchestra_dsq_move_from_dsq(BPF_FOR_EACH_ITER, p,
                                              SCX_DSQ_GLOBAL, 0)) {
                 if (state) {
                     bpf_spin_lock(&state->lock);
-                    state->flags = old_flags;
-                    state->action = action;
-                    state->dispatched_cpu = old_cpu;
+                    if (state->generation == generation &&
+                        state->last_enqueue_ns == enqueued &&
+                        state->eligible_ns == eligible &&
+                        !(state->flags & BRIDGE_TASK_F_RUNNING)) {
+                        state->flags = old_flags;
+                        state->action = action;
+                        state->dispatched_cpu = old_cpu;
+                    }
                     bpf_spin_unlock(&state->lock);
                 }
                 if (global)

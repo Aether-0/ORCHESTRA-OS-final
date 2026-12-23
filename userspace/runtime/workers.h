@@ -10,7 +10,8 @@ int spawn_worker(signal_bus_t *bus, signal_reader_gates_t *gates,
                  uint64_t base_seed, pid_t *pid_out);
 bool wait_for_workers_ready(worker_block_t *workers, int timeout_ms);
 int actual_rt_exempt_count(const worker_block_t *workers);
-void stop_and_reap_workers(signal_bus_t *bus,
+bool workers_still_running(pid_t pids[MAX_WORKERS], int count);
+bool stop_and_reap_workers(signal_bus_t *bus,
                            pid_t pids[MAX_WORKERS], int count);
 
 #endif

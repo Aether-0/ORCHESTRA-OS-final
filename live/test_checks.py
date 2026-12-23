@@ -67,22 +67,32 @@ status = ("abi=2 epoch=4081 generation=120\n"
           "telemetry accepted=120 dispatched=120 running=120 deferred_release_fail=0 "
           "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 stale_lease=0\n")
 obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in range(120))
-run("proof.awk", [status, obs], 0, frames=30)
-run("proof.awk", [status, obs.replace("3 8 8 8 8 0 0 0 3", "0 1 1 1 1 0 0 0 0")], 2,
+throttled = trace().replace(",4,0,0,0,0,4,", ",0,0,0,4,0,4,")
+hinted = throttled.replace(",0,0,0,4,0,4,", ",0,0,1,3,0,4,", 1)
+run("proof.awk", [status, obs, throttled], 0, frames=30)
+run("proof.awk", [status, obs], 1, frames=30)
+run("proof.awk", [status, obs, trace()], 1, frames=30)
+run("proof.awk", [status, obs, throttled.rsplit("\n", 2)[0]], 1, frames=30)
+run("proof.awk", [status, obs.replace("3 8 8 8 8 0 0 0 3", "0 1 1 1 1 0 0 0 0"), trace()], 2,
     frames=30)
 miss = obs.replace("3 8 8 8 8 0 0 0 3 0", "2 4 4 4 0 0 0 0 2 1", 1)
-run("proof.awk", [status, miss], 3, frames=30, trial="adaptive")
-run("proof.awk", [status, miss], 1, frames=30, trial="original")
-run("proof.awk", [status, miss.replace("0 0 0 0 2 1", "0 0 1 0 2 1", 1)], 1,
+run("proof.awk", [status, miss, hinted], 3, frames=30, trial="adaptive")
+run("proof.awk", [status, miss, hinted], 1, frames=30, trial="original")
+run("proof.awk", [status, miss.replace("0 0 0 0 2 1", "0 0 1 0 2 1", 1), hinted], 1,
     frames=30, trial="adaptive")
+# The total number of migration requests is unchanged, but the frame is wrong.
+rows = hinted.splitlines()
+rows[1], rows[2] = "1," + rows[2][2:], "2," + rows[1][2:]
+run("proof.awk", [status, miss, "\n".join(rows)], 1, frames=30, trial="adaptive")
 for old, new in (("accepted=120", "accepted=0"), ("running=120", "running=0"),
                  ("sequence=30", "sequence=29"), ("map_err=0", "map_err=1"),
                  ("generation=120", "generation=119"), ("epoch=4081", "epoch=4082")):
-    run("proof.awk", [status.replace(old, new, 1), obs], 1, frames=30)
-for broken in ("", obs.split("\n", 1)[1], obs + obs.splitlines()[0] + "\n",
+    run("proof.awk", [status.replace(old, new, 1), obs, throttled], 1, frames=30)
+for broken in (obs.replace(" 8 8 8 8 ", " 8 8 9 8 ", 1),
+               obs.replace(" 8 8 8 8 ", " 8 8 8 9 ", 1), "", obs.split("\n", 1)[1], obs + obs.splitlines()[0] + "\n",
                obs.replace(" 800 1 ", " 800 2 ", 1), obs.replace(" 800 ", " 808 ", 1),
                obs.replace(" 8 8 8 8 ", " 8 8 0 0 ", 1), obs.replace(" 8 8 8 8 ", " 8 1 1 1 ", 1),
                obs.replace(" 0 0 0 3", " 0 1 0 3", 1), obs.replace(" 4081 ", " 4082 ", 1),
                obs.replace(" 0 0 0 3", " 0 0 0 1", 1)):
-    run("proof.awk", [status, broken], 1, frames=30)
+    run("proof.awk", [status, broken, throttled], 1, frames=30)
 print(f"PASS {total} live trace and execution checks using {' '.join(awk)}")

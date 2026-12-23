@@ -8,7 +8,6 @@ static __always_inline void orchestra_validate_action(
 {
     struct orchestra_telemetry_v8 *tel = global_v8_tel();
     uint64_t now = bpf_ktime_get_ns();
-    uint32_t current_cpu = bpf_get_smp_processor_id();
     int cpu;
 
     if (decision->directive.action >= ORCHESTRA_ACTION_COUNT) {
@@ -105,7 +104,9 @@ static __always_inline void orchestra_validate_action(
             }
             decision->directive.target_cpu = (uint32_t)cpu;
         }
-        if (decision->directive.target_cpu == current_cpu) {
+        /* A remote waker can run this callback on another CPU. */
+        cpu = scx_bpf_task_cpu(p);
+        if (cpu >= 0 && decision->directive.target_cpu == (uint32_t)cpu) {
             decision->migration_outcome = ORCHESTRA_MIGRATE_V8_ALREADY_LOCAL;
             decision->directive.action = ORCHESTRA_ACTION_RUN;
             decision->directive.target_cpu = ORCHESTRA_CPU_ANY;
@@ -303,7 +304,7 @@ static ORCHESTRA_NOINLINE int load_directive(
             tel_inc(&tel->invalid_identity_count);
         return 0;
     }
-    if (out->expiry_ns == 0 || out->expiry_ns < now ||
+    if (out->expiry_ns <= now ||
         out->expiry_ns - now > BRIDGE_EXPIRY_MAX_NS) {
         *fallback_reason = BRIDGE_FALLBACK_EXPIRED;
         if (tel)

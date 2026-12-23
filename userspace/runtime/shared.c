@@ -183,7 +183,10 @@ void record_worker_decision(worker_state_t *ws, action_t action, int state,
                           memory_order_relaxed);
     atomic_store_explicit(&ws->action_attempt_success, 0, memory_order_relaxed);
     atomic_store_explicit(&ws->action_errno, 0, memory_order_relaxed);
-    atomic_store_explicit(&ws->cpu_before_action, -1, memory_order_relaxed);
+    /* Capture the worker CPU while publishing its decision. A controller
+     * choosing a migration target runs in a different process. */
+    atomic_store_explicit(&ws->cpu_before_action, action == ACT_MIGRATE ? sched_getcpu() : -1,
+                          memory_order_relaxed);
     atomic_store_explicit(&ws->requested_cpu, -1, memory_order_relaxed);
     atomic_store_explicit(&ws->requested_cpu_valid, 0, memory_order_relaxed);
     atomic_store_explicit(&ws->cpu_after_action, -1, memory_order_relaxed);

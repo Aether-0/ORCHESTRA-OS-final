@@ -38,7 +38,7 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     bpf_spin_lock(&task_tel->lock);
     telemetry_generation = task_tel->generation;
     bpf_spin_unlock(&task_tel->lock);
-    if (state_generation != telemetry_generation)
+    if (!state_generation || state_generation != telemetry_generation)
         return;
     if (hot) {
         bpf_spin_lock(&hot->lock);
@@ -71,7 +71,8 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     bpf_spin_lock(&task_tel->lock);
     /* Observe running only after a matching dispatch. Never credit a
      * previous generation when the command changes during a callback. */
-    if (task_tel->generation != state_generation || task_tel->action != action) {
+    if (task_tel->generation != state_generation || task_tel->action != action ||
+        !(task_tel->observed & bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action))) {
         bpf_spin_unlock(&task_tel->lock);
         return;
     }
@@ -106,20 +107,18 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
         task_tel->error_count++;
         break;
     }
-    if (task_tel->observed & bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action)) {
-        task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_RUNNING, action);
-        if (task_tel->effective_count != prior_effective)
-            task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, action);
-        if (task_tel->error_count != prior_errors) {
+    task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_RUNNING, action);
+    if (task_tel->effective_count != prior_effective)
+        task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, action);
+    if (task_tel->error_count != prior_errors) {
 #if ORCHESTRA_FAIR == 2
-            /* The shared DSQ honours service order. An idle CPU kick
-             * expresses a preference only. Keep the miss observable and
-             * never give a migration credit for running elsewhere. */
-            task_tel->observed |= migrate_other ? BRIDGE_OBS_HINT_MISS : BRIDGE_OBS_ERROR;
+        /* The shared DSQ honours service order. An idle CPU kick
+         * expresses a preference only. Keep the miss observable and
+         * never give a migration credit for running elsewhere. */
+        task_tel->observed |= migrate_other ? BRIDGE_OBS_HINT_MISS : BRIDGE_OBS_ERROR;
 #else
-            task_tel->observed |= BRIDGE_OBS_ERROR;
+        task_tel->observed |= BRIDGE_OBS_ERROR;
 #endif
-        }
     }
     bpf_spin_unlock(&task_tel->lock);
     if (tel && migrate_target)

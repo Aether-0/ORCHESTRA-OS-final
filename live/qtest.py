@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import subprocess as sp,sys,pathlib,time,os,shutil
 P=pathlib.Path
-image=P('out/ORCHESTRA-OS-RC2-amd64.iso')
+image=P('out/ORCHESTRA-OS-RC3-amd64.iso')
 fw=sys.argv[1]
 mode=sys.argv[2]
 actions=sys.argv[3] if len(sys.argv)>3 else '1'
@@ -66,7 +66,7 @@ try:
     assert q.wait(timeout=10)==0
     log=serial.read_text(errors='replace')
     assert ('ORCH START '+fw.upper()) in log
-    for act in actions:
+    for act in dict.fromkeys(actions):
         if act in '12345':
             label=['preflight','userspace','fair','adaptive','original'][int(act)-1]
             results=[line for line in log.splitlines() if line.startswith(('ORCH PASS '+label,'ORCH WARN '+label))]

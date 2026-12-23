@@ -142,6 +142,7 @@ typedef struct {
     int response_fd;
     pid_t pid;
     uint64_t next_sequence;
+    uint64_t last_generation;
     bool active;
 } kernel_bridge_session_t;
 

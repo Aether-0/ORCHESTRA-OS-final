@@ -1,10 +1,10 @@
-ORCHESTRA-OS  /  Live hardware test RC 02  /  amd64  /  2026-12-23
+ORCHESTRA-OS  /  Live hardware test RC 03  /  amd64  /  2026-12-23
 ==================================================================
 
 Offline test environment based on Debian 13 packages, Linux 7.3.4
 from Debian backports, BusyBox and GRUB. This is a custom test image.
-ORCHESTRA-OS-final main ff34bf05d8b4fcfbb8066bbf2fee06658715ebff
-plus the RC2 changes in source/.
+ORCHESTRA-OS-final main 4704208af2915aad0417212f58a540f6a3341818
+plus the RC3 changes in source/.
 
 Use a spare 64-bit Intel or AMD PC with at least 2 GiB of RAM and a wired
 keyboard. Write the complete ISO as a raw disk image to a disposable USB
@@ -40,6 +40,7 @@ speed advantage. Missed ticks are shown separately from action failures.
 A WARN about an elapsed SLEEP means the signal stream published a safe
 RUN instead. This is not a completed sleep. Repeat for timing evaluation.
 Kernel ran counts generations with accept, dispatch and running evidence.
+Each signal's four requests are checked against the CSV action counts.
 Adaptive migration is a hint. A missed target warns and earns no migration
 credit. Effective results require the corresponding callback outcome. Request matched counts the subset
 where the action matched the bridge request. Overrides and fallback can

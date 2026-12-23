@@ -88,25 +88,20 @@ static effective_action_result_t classify_effective_action(
     return EFFECTIVE_RESULT_SUCCESS;
 }
 
-static int choose_migration_cpu(int current_cpu, int worker_index,
-                                bool *requested_cpu_valid) {
-    cpu_set_t set;
-    if (sched_getaffinity(0, sizeof(set), &set) != 0) {
-        *requested_cpu_valid = false;
-        return -1;
-    }
-    int first_allowed = -1;
+/* Spread choices across the actual affinity mask, including sparse CPU
+ * numbers. An existing singleton mask permits placement on that CPU only. */
+int migration_target(const cpu_set_t *allowed, int current_cpu, int worker_index) {
+    int count = CPU_COUNT(allowed);
+    if (!count || worker_index < 0) return -1;
+    bool skip_current = count > 1 && current_cpu >= 0 && current_cpu < CPU_SETSIZE
+        && CPU_ISSET((size_t)current_cpu, allowed);
+    int slot = worker_index % (count - (skip_current ? 1 : 0));
     for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-        if (!CPU_ISSET((size_t)(unsigned int)cpu, &set)) continue;
-        if (first_allowed < 0) first_allowed = cpu;
-        if (current_cpu >= 0 && cpu != current_cpu
-            && ((cpu + worker_index) % 2 == 0 || first_allowed == current_cpu)) {
-            *requested_cpu_valid = true;
-            return cpu;
-        }
+        if (!CPU_ISSET((size_t)cpu, allowed) || (skip_current && cpu == current_cpu))
+            continue;
+        if (!slot--) return cpu;
     }
-    *requested_cpu_valid = first_allowed >= 0;
-    return first_allowed;
+    return -1;
 }
 
 action_observation_t perform_action(action_t action, int worker_index,
@@ -151,9 +146,9 @@ action_observation_t perform_action(action_t action, int worker_index,
                 observation.action_errno = errno;
                 break;
             }
-            observation.requested_cpu = choose_migration_cpu(observation.cpu_before_action,
-                                                              worker_index,
-                                                              &observation.requested_cpu_valid);
+            observation.requested_cpu = migration_target(
+                &original_set, observation.cpu_before_action, worker_index);
+            observation.requested_cpu_valid = observation.requested_cpu >= 0;
             if (!observation.requested_cpu_valid) {
                 observation.action_attempt_result = ACTION_ATTEMPT_FAILED;
                 observation.action_errno = EINVAL;

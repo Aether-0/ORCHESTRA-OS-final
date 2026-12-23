@@ -14,7 +14,7 @@ function required(k) {
     if (!(k in field) || !uint(field[k])) bad=1
     return field[k]+0
 }
-FNR==NR {
+FILENAME==ARGV[1] {
     if ($1 ~ /^abi=/) {
         ++abi
         read_fields()
@@ -39,6 +39,21 @@ FNR==NR {
     }
     next
 }
+# Compare requested actions in each signal with the independently written
+# v7 CSV. The stream commits a complete consecutive group of four workers.
+FILENAME==ARGV[3] {
+    cols=split($0,c,",")
+    if (FNR==1) {
+        if (cols!=121 || c[1]!="tick" || c[13]!="run" || c[14]!="sleep" ||
+            c[15]!="migrate" || c[16]!="throttle" || c[17]!="yield") bad=1
+        next
+    }
+    ++csvrows
+    if (cols!=121 || !uint(c[1]) || c[1]!=csvrows || c[2]!="orchestra") bad=1
+    for (i=0;i<5;i++)
+        if (!uint(c[13+i]) || c[13+i]+0!=requests[csvrows-1,i]+0) bad=1
+    next
+}
 $1=="OBS" {
     ++records
     if (NF!=15) bad=1
@@ -51,12 +66,14 @@ $1=="OBS" {
     if (("t" start[$3])!=("t" $4) || in_frame[int(($5-1)/4),$3]++) bad=1
     if ($15>1 || ($15 && (trial!="adaptive" || !bit($9,2) || !bit($8,2) || !bit($7,2)))) bad=1
     hint_misses+=$15
+    ++requests[int(($5-1)/4),$6]
     ++count[$3]
     fallback+=$11
     if ($13==17) ++overrides
     if ($14!=$6) ++changed
     ran=0
     for (i=0; i<5; ++i) {
+        if ((bit($10,i) && !bit($9,i)) || (bit($9,i) && !bit($8,i))) bad=1
         if (bit($7,i) && bit($8,i) && bit($9,i) && bit($10,i)) {
             ran=1
             ++action[i]
@@ -76,7 +93,7 @@ END {
     printf "  Request matched %d/%d   bridge changed %d\n",matched,frames*4,changed
     printf "  Fallback seen %d   last reason was controller override %d\n",fallback,overrides
     printf "  Observed RUN %d  SLEEP %d  MIGRATE %d  THROTTLE %d  YIELD %d",action[0],action[1],action[2],action[3],action[4]
-    if (bad || abi!=1 || signals!=1 || totals!=1 || frames<27 || frames>31 ||
+    if (bad || csvrows!=frames || abi!=1 || signals!=1 || totals!=1 || frames<27 || frames>31 ||
         workers!=4 || active!=4 || sequence!=frames || generation!=frames*4 ||
         records!=generation || executed!=records || !matched) exit 1
     if (!nonrun) exit 2

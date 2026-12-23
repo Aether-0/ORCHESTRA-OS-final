@@ -181,6 +181,8 @@ int publish_directive(const struct options *opts,
     directive.action = wire_action;
     directive.target_cpu = opts->target_cpu;
     directive.slice_ns = opts->slice_ns;
+    directive.throttle_period_ns = opts->throttle_period_ns;
+    directive.throttle_budget_ns = opts->throttle_budget_ns;
     directive.not_before_ns = elapsed ? 0 : opts->not_before_ns;
     if (elapsed) {
         directive.target_cpu = ORCHESTRA_CPU_ANY;
@@ -188,8 +190,6 @@ int publish_directive(const struct options *opts,
         directive.throttle_period_ns = 0;
         directive.throttle_budget_ns = 0;
     }
-    directive.throttle_period_ns = opts->throttle_period_ns;
-    directive.throttle_budget_ns = opts->throttle_budget_ns;
     directive.expiry_ns = expiry;
     directive.controller_state = controller_state;
     directive.policy_mode = policy_mode;

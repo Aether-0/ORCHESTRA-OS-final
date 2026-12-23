@@ -42,6 +42,7 @@ gcc -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wformat=2 -Werror -o "$PUBLICATION_INTEGRATION_BIN" \
     "$PUBLICATION_INTEGRATION_SOURCE" -lm
 timeout 15s "$PUBLICATION_INTEGRATION_BIN"
+timeout 50s python3 "$SCRIPT_DIR/test_runtime_failures.py" "$BIN"
 
 PYTHONPYCACHEPREFIX="$TEST_DIR/pycache" \
     python3 "$SCRIPT_DIR/test_validate_paper_cpu_csv.py"

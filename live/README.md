@@ -1,4 +1,4 @@
-# ORCHESTRA-OS live hardware test RC2
+# ORCHESTRA-OS live hardware test RC3
 
 This builds a disposable amd64 Linux environment for scheduler experiments.
 It starts with sched_ext disabled and offers three opt-in kernel trials.
@@ -24,7 +24,7 @@ mkdir -p "$build/src/orchestra"
 git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
 cd "$build"
 bash rebuild
-sha256sum out/ORCHESTRA-OS-RC2-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC3-amd64.iso
 ```
 
 The standalone kit already has the build layout. Run `bash rebuild` in a
@@ -77,6 +77,11 @@ The sanitizer VM enables it. Check all 13 case results.
   fallback reason, published wire action and migration hint miss. Each mask uses bits 0–4 for
   RUN, SLEEP, MIGRATE, THROTTLE and YIELD. A generation can see several
   actions. Credit for an effective action requires all four stages.
+  The menu also compares the five request totals for each group of four
+  consecutive generations with the corresponding CSV row. A different
+  action mix, a missing row or an impossible callback order fails the test.
+  The CSV contains counts, so it cannot distinguish two workers swapping
+  actions within one frame.
   Adaptive migration is a placement hint. Running on another CPU counts
   toward running coverage and triggers WARN. It earns no migration credit.
   A hard callback error or a missing execution record fails the trial.
