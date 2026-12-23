@@ -236,9 +236,9 @@ bool scheduler_loaded(void)
             strcmp(ops, BRIDGE_LEGACY_OPS_NAME) == 0);
 }
 
-int acquire_writer_lock(void)
+static int acquire_lock_file(const char *path, int flags)
 {
-    int fd = open(BRIDGE_LOCK_PATH,
+    int fd = open(path,
                   O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     struct stat state;
 
@@ -250,11 +250,22 @@ int acquire_writer_lock(void)
         errno = EPERM;
         return -1;
     }
-    if (flock(fd, LOCK_EX) != 0) {
+    if (flock(fd, flags) != 0) {
         close(fd);
         return -1;
     }
     return fd;
+}
+
+int acquire_writer_lock(void)
+{
+    return acquire_lock_file(BRIDGE_LOCK_PATH, LOCK_EX);
+}
+
+int acquire_stream_lock(void)
+{
+    /* Do not hold the per-transaction writer lock while waiting on stdin. */
+    return acquire_lock_file(BRIDGE_LOCK_PATH ".stream", LOCK_EX | LOCK_NB);
 }
 
 static int pin_one(enum map_role role, uint32_t id, bool *created)

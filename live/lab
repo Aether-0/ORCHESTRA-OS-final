@@ -1,0 +1,238 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export ORCHESTRA_OBSERVE=1
+enable_seq() { cat /sys/kernel/sched_ext/enable_seq 2>/dev/null; }
+attached() {
+    [ "$(state)" = enabled ] && [ "$(ops)" = orchestra_scx_v8 ] &&
+    [ "$(enable_seq)" = "$1" ] && grep -q '^ext.enabled[[:space:]]*:[[:space:]]*1$' /proc/self/sched
+}
+state() { cat /sys/kernel/sched_ext/state 2>/dev/null || echo unknown; }
+ops() { cat /sys/kernel/sched_ext/root/ops 2>/dev/null || echo none; }
+mark() { echo "ORCH $*" >&3; }
+note() { echo "$*"; echo "$*" >>summary.log; mark "$*"; }
+ready() {
+    [ "$(state)" = disabled ] && [ ! -e /sys/fs/bpf/orchestra ] &&
+    [ -r /sys/kernel/btf/vmlinux ] && grep -q ' /sys/fs/bpf bpf ' /proc/mounts
+}
+hold() {
+    mark "DONE state=$(state)"
+    printf '\nPress Enter to return to the menu. '
+    read -r ignore
+}
+preflight() {
+    echo "Boot mode       $fw"
+    echo "Linux           $(uname -r)  $(uname -m)"
+    echo "Processor       $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 |cut -c1-53)"
+    echo "Online CPUs     $(cat /sys/devices/system/cpu/online)"
+    echo "Available RAM   $(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo) MiB"
+    echo "sched_ext       $(state)    owner $(ops)"
+    echo "Boot file check OK"
+    echo "Input devices"
+    grep '^N: Name=' /proc/bus/input/devices |cut -c4-70|head -5
+    if ready; then note "PASS preflight   scheduler available, no existing ORCHESTRA pins"
+    else note "FAIL preflight   check kernel state, BTF and bpffs"; fi
+    echo "Mounted devices"
+    awk '/^\/dev\// {print $1,$2;n++} END {if(!n)print "  None"}' /proc/mounts
+}
+run_paper() {
+    local ok tag stats elapsed mode kernel start end
+    tag=$1
+    shift
+    note "  $tag   4 workers, 1 s calibration, 3 s evaluation"
+    local job
+    mode=orchestra
+    [ "$tag" != reference ] || mode=baseline
+    kernel=0
+    case "$tag" in reference|orchestra) ;; *) kernel=1 ;; esac
+    start=$(cut -d' ' -f1 /proc/uptime)
+    setsid timeout -k 3 20 orchestra_paper_cpu --workers 4 --rt-exempt 0 \
+           --calibration 1 --duration 3 --policy-mode evaluate --seed 42 "$@" \
+           >"$tag.csv" 2>"$tag.log" &
+    job=$!
+    if ! wait "$job"; then
+        # Stop any remaining members of this isolated workload session.
+        kill -KILL -- "-$job" 2>/dev/null || :
+
+        tail -3 "$tag.log" |cut -c1-74
+        return 1
+    fi
+    if grep -qiE 'stream failed|cannot start kernel|reverting workers|cannot serialize' "$tag.log"; then
+        echo "  Bridge fallback detected. Kernel test invalid."
+        grep -B1 'stream failed' "$tag.log" |cut -c1-74
+        return 1
+    fi
+    end=$(cut -d' ' -f1 /proc/uptime)
+    if ! awk -v start="$start" -v end="$end" 'BEGIN{exit !(start>0 && end-start>=3.8 && end-start<12)}'; then
+        note "  Unexpected trial duration. No credit for partial data."
+        return 1
+    fi
+    elapsed=$(grep -c '^Bridge SLEEP elapsed' "$tag.log")
+    if [ "$elapsed" -gt 0 ]; then
+        warning=1
+        note "  WARN $elapsed elapsed sleep requests used RUN. Check timing."
+    fi
+    stats=$(awk -v mode="$mode" -v kernel="$kernel" -f /bin/validate.awk "$tag.csv")
+    ok=$?
+    note "  $stats"
+    case "$ok" in
+        0) ;;
+        2) warning=1 ;;
+        *) note "  Incomplete or invalid metrics. Review diagnostics."; return 1 ;;
+    esac
+    return 0
+}
+userspace() {
+    local warning=0
+    echo "Userspace evaluation only. The kernel scheduler stays unchanged."
+    if [ "$(state)" != disabled ]; then note "BLOCKED sched_ext in use"; return; fi
+    if run_paper reference --mode baseline && run_paper orchestra --mode orchestra && ready; then
+        if [ "$warning" = 1 ]; then note "WARN userspace   timing or incomplete actions. Repeat."
+        else note "PASS userspace"; fi
+    else note "FAIL userspace   review the logs"; fi
+}
+pair() {
+    local level
+    for level in 5 19; do
+        if ! timeout -k 1 11 orchestra_pair "$level" >"$1-$level.pair" 2>&1; then
+            note "  Pair test failed."
+            return 1
+        fi
+        note "  $(cat "$1-$level.pair")"
+        if ! awk -v n="$level" 'NR==1 && NF==15 && $1=="CPU" && $6=="+" n &&
+            $7+0>0 && $9+0>0 && $7+$9>=1800 && $11=="share" && $12+$14==100 &&
+            ((n==5 && $12>=65 && $12<=85) || (n==19 && $12>=96)) {ok=1}
+            END {exit !(ok && NR==1)}' "$1-$level.pair"; then
+            note "  Unexpected CPU time or share. Repeat on an idle system."
+            return 1
+        fi
+        if [ "$1" = fair ] && ! awk 'NR==1 {ref=$12;cpu=$2}
+            NR==2 && $2==cpu && ($12-ref)*($12-ref)<=25 {ok=1} END {exit !ok}' \
+            "linux-$level.pair" "fair-$level.pair"; then
+            note "  Linux and ORCHESTRA shares differ by over 5 points."
+            return 1
+        fi
+    done
+}
+stream() {
+    local frames proof ok
+    run_paper "$1" --mode orchestra --kernel-bridge /bin/orchestra_bridge || return 1
+    timeout -k 1 5 orchestra_bridge --status >"$1.status" 2>"$1.err" || return 1
+    frames=$(awk 'END{print NR-1}' "$1.csv")
+    proof=$(awk -v trial="$1" -v frames="$frames" -f /bin/proof.awk "$1.status" "$1.log")
+    ok=$?
+    note "$proof"
+    if [ "$ok" = 2 ]; then
+        note "  Only RUN matched. Repeat to verify a second action."
+        warning=1
+    elif [ "$ok" = 3 ]; then
+        note "  Some migration hints missed the target CPU. See counts above."
+        warning=1
+    elif [ "$ok" != 0 ]; then
+        note "  Incomplete kernel evidence or an execution error."
+        return 1
+    fi
+    note "  This checks execution. Policy can change the requested action."
+    return 0
+}
+kernel_trial() {
+    local ok dir mode name answer before expect warning=0
+    mode=$1
+    name=$2
+    dir=/opt/orchestra/$mode
+    if ! ready; then note "BLOCKED run preflight or reboot"; return; fi
+    echo "This switches the whole live system to $name for a short test."
+    echo "A kernel fault can freeze the PC. No cgroup CPU controls are tested."
+    echo "No disk writes. Wait for the final disabled state before the next test."
+    mark "CONFIRM $name"
+    printf 'Type yes and press Enter to run. Anything else cancels. '
+    read -r answer
+    case "$answer" in yes|YES) ;; *) note "Cancelled"; return ;; esac
+    if [ "$mode" = 1 ]; then
+        note "Linux reference    CPU time of two tasks on one CPU"
+        pair linux || { note "FAIL Linux reference. Kernel trial skipped."; return; }
+    fi
+    ready || { note "BLOCKED preflight changed"; return; }
+    before=$(enable_seq)
+    case "$before" in ""|*[!0-9]*) note "BLOCKED enable_seq unavailable"; return ;; esac
+    expect=$((before + 1))
+    note "Verifying and attaching $name. Allow up to 90 seconds."
+    ok=1
+    if timeout -k 3 90 "$dir/orchestra_loader" --load "$dir/orchestra_sched.bpf.o" \
+          >"$name.loader" 2>&1 && attached "$expect"; then
+        note "  Attached orchestra_scx_v8"
+        if [ "$mode" = 1 ]; then
+            note "ORCHESTRA fair     CPU time of the same two tasks"
+            pair fair || ok=0
+        else
+            stream "$name" || ok=0
+        fi
+        attached "$expect" || ok=0
+    else
+        ok=0
+        tail -3 "$name.loader" |cut -c1-74
+    fi
+    if [ -e /sys/fs/bpf/orchestra ]; then
+        timeout -k 2 8 "$dir/orchestra_loader" --unload >>"$name.loader" 2>&1 || ok=0
+    fi
+    if ! ready; then
+        note "STOP cleanup incomplete   state=$(state)   reboot before testing again"
+    elif [ "$ok" = 1 ] && [ "$warning" = 1 ]; then
+        note "WARN $name   sched_ext=disabled   review timing and actions. Repeat."
+    elif [ "$ok" = 1 ]; then
+        note "PASS $name   sched_ext=disabled   pins removed"
+    else
+        note "FAIL $name   sched_ext=disabled   check logs"
+    fi
+}
+fw=BIOS
+[ ! -d /sys/firmware/efi ] || fw=UEFI
+mark "START $fw $(uname -r) file-check=OK"
+while :; do
+    printf '\033[2J\033[H'
+    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 02'
+    echo '  ------------------------------------------------------------------'
+    echo "  Linux $(uname -r)     $fw     sched_ext $(state)"
+    echo "  Offline   |   RAM only   |   No installer   |   US keyboard"
+    echo
+    echo '  1    System and keyboard checks'
+    echo '  2    Userspace comparison        baseline and orchestra'
+    echo '  3    Fair scheduling             Linux vs ORCHESTRA, nice +5 and +19'
+    echo '  4    Adaptive scheduling         v2 kernel and live signal stream'
+    echo '  5    Original scheduling         v1 kernel and live signal stream'
+    echo
+    echo '  L    Recent results              photograph before powering off'
+    echo '  D    Diagnostics                 kernel and loader messages'
+    echo '  R    Reboot                      Q    Power off'
+    echo
+    echo '  Begin with 1 and 2. Options 3 to 5 require confirmation.'
+    echo '  Results are lost on shutdown. These short checks do not rank speed.'
+    if ! ready; then echo '  Kernel tests blocked. Check option 1 and reboot if needed.'; fi
+    mark "READY $(state)"
+    printf '\n  Select an option and press Enter > '
+    read -r choice || { sleep 1; continue; }
+    printf '\033[2J\033[H'
+    echo "  ORCHESTRA-OS  /  LIVE TEST  /  $fw  /  $(uname -r)"
+    echo '  ------------------------------------------------------------------'
+    echo
+    case "$choice" in
+      1) preflight ;;
+      2) userspace ;;
+      3) kernel_trial 1 fair ;;
+      4) kernel_trial 2 adaptive ;;
+      5) kernel_trial 0 original ;;
+      l|L) if [ -s summary.log ]; then
+               grep -E '^(PASS|FAIL|WARN|BLOCKED|STOP|Cancelled)' summary.log |tail -14
+           else echo "No results yet."; fi ;;
+      d|D) dmesg |grep -iE 'sched_ext|orchestra|warning:|BUG:|oops|usb.*(fail|error)' |tail -6 |cut -c1-76
+           for log in *.loader *.log; do
+              case "$log" in summary.log) continue ;; esac
+              [ ! -s "$log" ] || grep -iHE 'error|failed|cannot|denied|reverting|elapsed|not-before' "$log" |tail -2 |cut -c1-76
+           done
+           tail -3 /run/modules.log |cut -c1-76 ;;
+      q|Q) mark POWEROFF; poweroff -f ;;
+      r|R) mark REBOOT; reboot -f ;;
+      *) continue ;;
+    esac
+    hold
+done

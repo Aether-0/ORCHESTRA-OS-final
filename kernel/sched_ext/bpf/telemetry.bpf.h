@@ -386,7 +386,7 @@ static __always_inline void record_fallback(
     struct orchestra_task_coord_v10 *coord = get_task_coord_v10(id, 0);
     struct bridge_task_telemetry *task_tel;
 
-    if (tel)
+    if (tel && directive_was_present)
         tel_inc(&tel->fallback_count);
     if (coord) {
         bpf_spin_lock(&coord->lock);
@@ -400,6 +400,8 @@ static __always_inline void record_fallback(
     if (task_tel) {
         bpf_spin_lock(&task_tel->lock);
         task_tel->fallback_count++;
+        task_tel->observed = (task_tel->observed & ~BRIDGE_OBS_REASON_MASK) |
+            BRIDGE_OBS_FALLBACK | ((reason & 31u) << BRIDGE_OBS_REASON_SHIFT);
         task_tel->fallback_reason = reason;
         bpf_spin_unlock(&task_tel->lock);
     }
@@ -415,7 +417,10 @@ static __always_inline void record_accepted(
     if (!task_tel)
         return;
     bpf_spin_lock(&task_tel->lock);
+    if (task_tel->generation != dir->generation)
+        task_tel->observed = 0;
     task_tel->generation = dir->generation;
+    task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_ACCEPTED, dir->action);
     task_tel->action = dir->action;
     task_tel->requested_cpu = dir->target_cpu;
     task_tel->accepted_ns = now;
@@ -436,7 +441,10 @@ static __always_inline void record_dispatched(
         tel_inc(&tel->dispatched_action_count);
     if (task_tel) {
         bpf_spin_lock(&task_tel->lock);
+        if (task_tel->generation != generation)
+            task_tel->observed = 0;
         task_tel->generation = generation;
+        task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action);
         task_tel->action = action;
         task_tel->dispatched_cpu = cpu;
         task_tel->dispatched_ns = now;

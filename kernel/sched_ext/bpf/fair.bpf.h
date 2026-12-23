@@ -220,6 +220,56 @@ static __always_inline void fair_running(struct task_struct *p, uint64_t now)
     orch_start(s, p->se.sum_exec_runtime);
 }
 
+/* Dispatch runs before stopping and re-enqueue. With only two runnable
+ * tasks, blindly consuming the only queued peer gives each one a turn
+ * regardless of weight. Account completed service before comparing keys.
+ * A stale head can only shorten or extend a turn by a bounded slice. */
+/* A nice +19 task competes at roughly 1:68 against nice 0. Keep
+ * continuation bounded, but do not force a 1:9 share. A peer with
+ * less virtual service always wins regardless of this limit. */
+#define ORCH_FAIR_MAX_EXTENSIONS 64u
+#define ORCH_FAIR_SCAN_LIMIT 32u
+static __always_inline int fair_continue(struct task_struct *prev, s32 cpu)
+{
+    struct orch_service *s;
+    struct task_struct *head;
+    uint64_t key = 0;
+    int found = 0;
+    uint32_t scanned = 0;
+
+    if (!(prev->scx.flags & SCX_TASK_QUEUED) || prev->scx.slice)
+        return 0;
+    s = fair_state(prev);
+    if (!s || !s->running || s->extensions >= ORCH_FAIR_MAX_EXTENSIONS ||
+        s->last_exec == prev->se.sum_exec_runtime)
+        return 0;
+    if (!orch_charge(s, prev->se.sum_exec_runtime)) {
+        fair_error();
+        return 0;
+    }
+    bpf_rcu_read_lock();
+    bpf_for_each(scx_dsq, head, ORCH_FAIR_DSQ, 0) {
+        /* One global DSQ can have many independent affinity domains.
+         * Compare with the first runnable peer for this dispatch CPU.
+         * On scan exhaustion let the kernel pick work normally. */
+        if (++scanned > ORCH_FAIR_SCAN_LIMIT)
+            break;
+        if (!bpf_cpumask_test_cpu((uint32_t)cpu, head->cpus_ptr))
+            continue;
+        key = head->scx.dsq_vtime;
+        found = 1;
+        break;
+    }
+    bpf_rcu_read_unlock();
+    if (!found || !orch_before(s->vtime, key))
+        return 0;
+    s->extensions++;
+    prev->scx.slice = orch_slice(BRIDGE_SLICE_RUN_NS, fair_pending(),
+                                 s->vtime, fair_clock(s->vtime, 1),
+                                 prev->policy, ORCHESTRA_FAIR == 2);
+    return 1;
+}
+
 static __always_inline void fair_stopping(struct task_struct *p)
 {
     struct orch_service *s = fair_state(p);

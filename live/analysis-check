@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+cd "$ORCH"
+for source in orchestra_paper_cpu_demo/orchestra_paper_cpu.c kernel/sched_ext/bridge/orchestra_bridge.c kernel/sched_ext/scripts/fixed_work.c kernel/sched_ext/loader/orchestra_loader.c; do
+  echo "$source"
+  clang-19 --analyze -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wformat=2 -Xanalyzer -analyzer-output=text -Ikernel/sched_ext/include -isystem "$R/tools/usr/include" "$source" -o /dev/null
+done

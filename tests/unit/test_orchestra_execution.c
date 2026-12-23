@@ -78,6 +78,8 @@ static void orchestra_record_execution_v8(const struct orchestra_task_identity *
 static void execute(uint32_t action, uint64_t start, uint64_t stop)
 {
     task.action = action;
+    counters.action = action;
+    counters.observed = bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action);
     clock_ns = start;
     orchestra_sched_running(&worker);
     assert(!held);
@@ -104,6 +106,7 @@ int main(void)
     execute(ORCHESTRA_ACTION_YIELD, 90, 93);
     assert(counters.effective_count == 2 && counters.runtime_ns == 13);
 
+    assert(counters.observed & bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, ORCHESTRA_ACTION_YIELD));
     task.requested_cpu = 3;
     current_cpu = 3;
     execute(ORCHESTRA_ACTION_MIGRATE, 100, 110);
@@ -116,6 +119,7 @@ int main(void)
     task.eligible_ns = 200;
     execute(ORCHESTRA_ACTION_SLEEP, 199, 200);
     assert(counters.error_count == 2);
+    assert(counters.observed & BRIDGE_OBS_ERROR);
     execute(ORCHESTRA_ACTION_THROTTLE, 200, 210);
     assert(counters.effective_count == 4);
     assert(recorded == 6 && diag_record.running_count == 6);

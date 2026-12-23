@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+export ORCHESTRA_BUILD_DIR="$(mktemp -d /tmp/orchestra-os-build-XXXXXXX)" LIBBPF_CFLAGS="-isystem $R/tools/usr/include" LIBBPF_LIBS="-l:libbpf.so.1" LSAN_OPTIONS=detect_leaks=0
+cd src/orchestra
+make clean
+make
+make product
+make check
+if [ -d .git ]; then git diff --check; fi
+make test
+echo 'ALL CHECKS COMPLETED'

@@ -186,6 +186,11 @@ if [ -n "$KERNEL_ARCH_INCLUDE" ]; then
     BPF_INCLUDES+=("-I$KERNEL_ARCH_INCLUDE/include/generated")
 fi
 
+# Linux 7.1 added enqueue flags to the local DSQ move adapter.
+if grep -Eq '^#define[[:space:]]+scx_bpf_dsq_move_to_local\([^,]+,' \
+        "$KSRC/tools/sched_ext/include/scx/compat.bpf.h"; then
+    BPF_INCLUDES+=(-DORCHESTRA_DSQ_LOCAL_FLAGS)
+fi
 echo "Building $BPF_OBJECT"
 clang -O2 -target bpf -g -nostdinc -D__BPF__ -DORCHESTRA_FAIR="$fair" \
     "${BPF_INCLUDES[@]}" \

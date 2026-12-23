@@ -41,6 +41,7 @@
 #undef SCX_KICK_IDLE
 #undef SCX_ENQ_HEAD
 #undef SCX_ENQ_WAKEUP
+#undef SCX_TASK_QUEUED
 
 char _license[] SEC("license") = "GPL";
 
@@ -98,6 +99,19 @@ s32 BPF_STRUCT_OPS(orchestra_sched_select_cpu, struct task_struct *p,
     return cpu;
 }
 
+/* Keep dispatch locals off the policy lookup call chain. The verifier
+ * charges the sum of all live BPF stack frames, rounded per subprogram. */
+#if ORCHESTRA_FAIR != 1
+static ORCHESTRA_NOINLINE void orchestra_apply_decision(
+    struct task_struct *p, u64 enq_flags, struct decision_snapshot_v8 *decision,
+    int valid)
+{
+    orchestra_execute_action(p, enq_flags, &decision->directive, valid,
+                             decision->fallback_reason, 0, 0, -1,
+                             decision->state_index, decision->source);
+}
+#endif
+
 void BPF_STRUCT_OPS(orchestra_sched_enqueue, struct task_struct *p,
                     u64 enq_flags)
 {
@@ -112,6 +126,7 @@ void BPF_STRUCT_OPS(orchestra_sched_enqueue, struct task_struct *p,
     return;
 #endif
 #endif
+#if ORCHESTRA_FAIR != 1
     uint32_t scratch_key = 0;
     struct orchestra_decision_work *work =
         bpf_map_lookup_elem(&orch_dec_work, &scratch_key);
@@ -121,9 +136,8 @@ void BPF_STRUCT_OPS(orchestra_sched_enqueue, struct task_struct *p,
     }
     struct decision_snapshot_v8 *decision = &work->decision;
     int valid = orchestra_decide(p, decision);
-    orchestra_execute_action(p, enq_flags, &decision->directive, valid,
-                             decision->fallback_reason, 0, 0, -1,
-                             decision->state_index, decision->source);
+    orchestra_apply_decision(p, enq_flags, decision, valid);
+#endif
 }
 
 void BPF_STRUCT_OPS(orchestra_sched_dispatch, s32 cpu,
@@ -143,9 +157,19 @@ void BPF_STRUCT_OPS(orchestra_sched_dispatch, s32 cpu,
             if (state && orchestra_read_runtime_state(prev, state))
                 orchestra_flush_observation();
         }
+#if ORCHESTRA_FAIR
+        /* Never extend a task governed by a bridge directive. */
+        else if (fair_continue(prev, cpu)) {
+            return;
+        }
+#endif
     }
 #if ORCHESTRA_FAIR
+#ifdef ORCHESTRA_DSQ_LOCAL_FLAGS
+    scx_bpf_dsq_move_to_local(ORCH_FAIR_DSQ, 0);
+#else
     scx_bpf_dsq_move_to_local(ORCH_FAIR_DSQ);
+#endif
 #else
     /*
      * The core consumes SCX_DSQ_GLOBAL before invoking dispatch().

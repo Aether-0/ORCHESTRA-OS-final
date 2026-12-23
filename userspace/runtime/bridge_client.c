@@ -140,10 +140,10 @@ bool kernel_bridge_start(kernel_bridge_session_t *session,
     return true;
 }
 
-void kernel_bridge_stop(kernel_bridge_session_t *session) {
+bool kernel_bridge_stop(kernel_bridge_session_t *session) {
     int status;
 
-    if (!session->active) return;
+    if (!session->active) return true;
     kernel_bridge_close_fds(session);
     /* Closing stdin normally terminates the stream. A stopped or hung child
      * gets a bounded grace period followed by termination and kill. */
@@ -155,7 +155,7 @@ void kernel_bridge_stop(kernel_bridge_session_t *session) {
             pid_t result = waitpid(session->pid, &status, WNOHANG);
             if (result == session->pid || (result < 0 && errno == ECHILD)) {
                 session->active = false;
-                return;
+                return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
             }
             struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000 };
             (void)nanosleep(&pause, NULL);
@@ -163,6 +163,7 @@ void kernel_bridge_stop(kernel_bridge_session_t *session) {
     }
     fprintf(stderr, "Bridge child did not reap within the shutdown deadline\n");
     session->active = false;
+    return false;
 }
 
 static int choose_migration_cpu_for_pid(pid_t pid, int worker_index) {
@@ -214,7 +215,8 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
         .signal_max_age_ns = publish_signal && signal != NULL
             ? (signal->max_age_ns > BRIDGE_SIGNAL_MAX_AGE_NS
                 ? BRIDGE_SIGNAL_MAX_AGE_NS : signal->max_age_ns) : 0,
-        .stream_flags = (publish_signal ? BRIDGE_STREAM_F_PUBLISH_SIGNAL : 0u)
+        .stream_flags = BRIDGE_STREAM_F_SESSION
+            | (publish_signal ? BRIDGE_STREAM_F_PUBLISH_SIGNAL : 0u)
             | (require_signal ? BRIDGE_STREAM_F_REQUIRE_SIGNAL : 0u)
     };
     struct bridge_stream_response response;
@@ -267,7 +269,15 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
                           memory_order_relaxed);
     atomic_store_explicit(&worker->kernel_publish_sequence,
                           snapshot->accepted_sequence, memory_order_release);
-    return response.status == 0;
+    if (response.status == BRIDGE_STREAM_SLEEP_ELAPSED &&
+        request.action == ORCHESTRA_ACTION_SLEEP && request.not_before_ns &&
+        request.not_before_ns <= monotonic_ns() && response.generation) {
+        /* The nonzero worker status records that SLEEP was not accepted. */
+        fprintf(stderr, "Bridge SLEEP elapsed, RUN published for worker %d\n",
+                worker_index);
+        return true;
+    }
+    return response.status == 0 && response.generation != 0;
 }
 
 bool publish_kernel_decisions(kernel_bridge_session_t *session,
@@ -299,10 +309,15 @@ bool publish_kernel_decisions(kernel_bridge_session_t *session,
                                        &bus->policy_mode,
                                        memory_order_relaxed),
                                    policy_generation)) {
+            fprintf(stderr, "Bridge worker %d failed at frame %llu\n",
+                    i, (unsigned long long)frame_sequence);
             all_ok = false;
             break;
         }
         signal_published = true;
     }
-    return all_ok;
+    if (all_ok && !signal_published)
+        fprintf(stderr, "No worker ready to publish frame %llu\n",
+                (unsigned long long)frame_sequence);
+    return all_ok && signal_published;
 }

@@ -265,23 +265,30 @@ int run_experiment(const run_options_t *opts) {
         }
         tick = candidate_sequence;
 
-        /* Let workers observe the new signal and choose/execute an action. */
-        sleep_until_ns(next_publish_ns + interval_ns / 2u);
+        /* A kernel worker cannot acknowledge a directive until the bridge
+         * has published it. Start as soon as all decisions are visible,
+         * leaving the rest of this interval for publication and execution. */
+        if (kernel_session.active)
+            /* A delayed timer can wake after the nominal half tick.
+             * Bound this wait from publication, not the stale timer. The
+             * absolute schedule below still accounts for every missed tick. */
+            wait_for_worker_decisions(workers, applied.sequence,
+                                      applied.monotonic_ns + interval_ns / 2u);
+        else
+            sleep_until_ns(next_publish_ns + interval_ns / 2u);
         /* Worker actions are asynchronous. Give every eligible worker the
          * remainder of this publication interval to complete the current
          * sequence before taking the coordination snapshot. A genuinely late
          * worker remains incomplete and is reflected by S1/S2 and deadline
          * telemetry; the wait never crosses the next publication deadline. */
-        if (mode == MODE_BASELINE)
+        if (!kernel_session.active && !tamper)
             wait_for_worker_sequence(workers, applied.sequence,
-                                     next_publish_ns + interval_ns);
+                                     next_publish_ns + interval_ns * 9u / 10u);
 
         double metric_forecast_error = mode == MODE_BASELINE ? 0.0 : forecast_error;
         coord_metrics_t metrics = compute_metrics(workers, &applied,
                                                   metric_forecast_error, interval_ms,
                                                   &burst_tracker);
-        bool complete_accepted_sample = coordination_sample_complete(workers,
-                                                                     &metrics);
 
         /* Publish the measured fixed-point signal before its per-task
          * directives.  The first stream record carries the signal; all
@@ -292,11 +299,19 @@ int run_experiment(const run_options_t *opts) {
                                          applied.sequence,
                                          applied.max_age_ns, bus,
                                          &applied, &metrics, policy.generation)) {
-            fprintf(stderr, "Kernel bridge stream failed; reverting workers to userspace action semantics\n");
-            atomic_store_explicit(&bus->kernel_bridge_enabled, 0,
-                                  memory_order_release);
-            kernel_bridge_stop(&kernel_session);
+            fprintf(stderr, "Kernel bridge stream failed, stopping kernel trial\n");
+            goto cleanup;
         }
+        if (kernel_session.active) {
+            /* The first snapshot feeds the controller. Give workers time
+             * to acknowledge the reply before collecting this CSV row. */
+            wait_for_worker_sequence(workers, applied.sequence,
+                                     applied.monotonic_ns + interval_ns * 9u / 10u);
+            metrics = compute_metrics(workers, &applied, metric_forecast_error,
+                                      interval_ms, &burst_tracker);
+        }
+        bool complete_accepted_sample = metrics.current_directive_valid &&
+            coordination_sample_complete(workers, &metrics);
 
         /* Invalid, stale, rejected, or partial frames cannot become a future
          * directive-transition justification or an oscillation history entry. */
@@ -348,8 +363,11 @@ int run_experiment(const run_options_t *opts) {
 
     status = 0;
 cleanup:
+    /* EOF samples the last per-task generation before ops.disable
+     * removes the worker records. Never hide a failed bridge exit. */
+    if (kernel_session.active && !kernel_bridge_stop(&kernel_session))
+        status = 1;
     if (spawned_workers) stop_and_reap_workers(bus, pids, spawned_workers);
-    if (kernel_session.active) kernel_bridge_stop(&kernel_session);
     if (status == 0) {
         print_signal_publication_diagnostics(bus, workers);
         if (policy_out_path) {

@@ -1,0 +1,16 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t bpf bpf /sys/fs/bpf
+mkdir -p /run/lock
+cd /opt/orchestra/2
+if ./orchestra_loader --load "$PWD/orchestra_sched.bpf.o"; then
+    timeout -k 1 15 /bin/deadline-test
+    echo "Result=$?"
+    ./orchestra_loader --unload
+    echo "Unloaded $? state=$(cat /sys/kernel/sched_ext/state)"
+fi
+poweroff -f

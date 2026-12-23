@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+. ./env
+bash guest-base deadline
+cc -std=c11 -O2 -Wall -Werror -I"$ORCH/kernel/sched_ext/include" deadline-test.c -o deadline/bin/deadline-test
+cp deadline-init deadline/init; chmod 755 deadline/init
+python3 pack.py deadline >out/deadline.cpio
+zstd -qf -3 out/deadline.cpio -o out/deadline.zst
+timeout 350s qemu-system-x86_64 -L "$R/vmdata" -machine q35,accel=tcg -cpu max -smp 2 -m 1100 -display none -serial stdio -monitor none -nic none -no-reboot -kernel "$K/vmlinuz" -append "console=ttyS0,115200 loglevel=3 panic=1" -initrd out/deadline.zst

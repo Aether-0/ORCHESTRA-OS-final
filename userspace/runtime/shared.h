@@ -18,6 +18,8 @@ void initialize_shared_state(signal_bus_t *bus, signal_reader_gates_t *gates,
 bool shared_atomics_are_lock_free(signal_bus_t *bus,
                                   signal_reader_gates_t *gates,
                                   worker_block_t *workers);
+void wait_for_worker_decisions(const worker_block_t *workers,
+                               uint64_t sequence, uint64_t deadline_ns);
 void wait_for_worker_sequence(const worker_block_t *workers,
                               uint64_t sequence, uint64_t deadline_ns);
 

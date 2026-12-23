@@ -135,6 +135,14 @@ static void test_controller_actuation_and_rollback(void)
 
 int main(void)
 {
+    uint64_t counters[ORCHESTRA_ACTION_COUNT + 1] = {0};
+    for (uint32_t i = 0; i < ORCHESTRA_ACTION_COUNT; ++i)
+        orchestra_count_action(counters, i);
+    orchestra_count_action(counters, ORCHESTRA_ACTION_COUNT);
+    orchestra_count_action(counters, UINT32_MAX);
+    for (uint32_t i = 0; i < ORCHESTRA_ACTION_COUNT; ++i)
+        assert(counters[i] == 1);
+    assert(counters[ORCHESTRA_ACTION_COUNT] == 0);
     test_window_scoring_and_reuse();
     test_controller_actuation_and_rollback();
     puts("PASS BPF-branch window reuse, arithmetic, actuation and rollback");

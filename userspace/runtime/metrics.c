@@ -65,7 +65,10 @@ bool metric_frame_is_valid_and_fresh(const signal_payload_t *frame) {
 void burst_tracker_record(burst_tracker_t *tracker,
                           const signal_payload_t *frame,
                           const coord_metrics_t *metrics) {
-    if (tracker == NULL || !metrics->current_directive_valid) return;
+    if (tracker == NULL) return;
+    /* Advance the reporting watermark even for a rejected sample. */
+    tracker->reported_rejections = metrics->rejected_total;
+    if (!metrics->current_directive_valid) return;
 
     tracker->previous_directive_valid = true;
     tracker->previous_directive = (action_t)frame->directive;
@@ -227,7 +230,12 @@ coord_metrics_t compute_metrics(worker_block_t *workers,
     m.change_fraction = eligible > 0
         ? clamp01((double)m.changed_eligible_workers / (double)eligible) : 0.0;
 
+    /* Freeze this row once. A delayed rejection must not turn a valid
+     * decision into a contradictory CSV row during a later read. */
+    for (int i = 0; i < workers->worker_count; ++i)
+        m.rejected_total += atomic_load(&workers->worker[i].rejected_frames);
     m.current_directive_valid = metric_frame_is_valid_and_fresh(frame)
+        && (!burst_tracker || m.rejected_total == burst_tracker->reported_rejections)
         && eligible > 0
         && m.accepted_workers == eligible
         && m.fallback_workers == 0;

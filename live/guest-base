@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eu
+. ./env
+D="$1"
+mkdir -p "$D"/{dev,proc,sys,run,tmp,etc,root,lib,lib64,bin,sbin,usr/bin,usr/sbin,var/log,opt/orchestra}
+chmod 1777 "$D/tmp"
+cp tools/usr/bin/busybox "$D/bin/"
+ln -sf busybox "$D/bin/sh"
+for so in libc.so.6 libm.so.6 libelf.so.1 libz.so.1 libzstd.so.1 libbpf.so.1; do
+  cp -L "tools/usr/lib/x86_64-linux-gnu/$so" "$D/lib/$so"
+done
+cp -L tools/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$D/lib64/"
+cp out/{orchestra_pair,fixed_work,fair_service,orchestra_bridge,orchestra_paper_cpu} "$D/bin/"
+for m in 0 1 2; do
+    mkdir -p "$D/opt/orchestra/$m"
+    cp out/$m/orchestra_{loader,sched.bpf.o} "$D/opt/orchestra/$m/"
+done

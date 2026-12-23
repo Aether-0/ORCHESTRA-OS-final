@@ -19,8 +19,8 @@ static __always_inline void tel8_inc(uint64_t *counter)
 static __always_inline void tel8_action_inc(uint64_t counters[ORCHESTRA_ACTION_COUNT],
                                              uint32_t action)
 {
-    if (action < ORCHESTRA_ACTION_COUNT)
-        tel8_inc(&counters[action]);
+    if (counters)
+        orchestra_count_action(counters, action);
 }
 
 static ORCHESTRA_NOINLINE struct orchestra_task_hot_v8 *get_task_hot_v8(

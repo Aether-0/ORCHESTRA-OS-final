@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -eu
+. ./env
+python3 "$KS/scripts/bpf_doc.py" --header --file "$KS/tools/include/uapi/linux/bpf.h" >"$OUT/bpf_helper_defs.h"
+for mode in ${*:-1 0 2}; do
+    mkdir -p "$OUT/$mode"
+    echo "BPF mode $mode"
+    clang-19 -O2 -target bpf -g -nostdinc -D__BPF__ -DORCHESTRA_DSQ_LOCAL_FLAGS -DORCHESTRA_FAIR="$mode" \
+      -I"$OUT" -I"$ORCH/kernel/sched_ext/include" -I"$KS/tools/lib" \
+      -I"$KS/tools/include" -I"$KS/tools/include/uapi" -I"$KS/include/uapi" \
+      -I"$KS/tools/sched_ext/include" -I"$KS/arch/x86/include/uapi" \
+      -Wno-missing-declarations -Wno-visibility -Wno-address-of-packed-member \
+      -ffile-prefix-map="$R"=/build/orchestra \
+      -c "$ORCH/kernel/sched_ext/bpf/orchestra_sched.bpf.c" -o "$OUT/$mode/orchestra_sched.bpf.o"
+done

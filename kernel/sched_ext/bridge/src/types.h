@@ -31,7 +31,23 @@ struct map_set {
     int fd[MAP_ROLE_COUNT];
 };
 
+struct stream_cursor {
+    uint64_t epoch;
+    uint64_t offset;
+    uint64_t sequence;
+    uint64_t generation;
+};
+
+struct stream_ticket {
+    struct orchestra_task_identity identity;
+    uint64_t generation;
+    uint32_t requested;
+    uint32_t published;
+};
+
 struct options {
+    struct stream_cursor *cursor;
+    struct stream_ticket *ticket;
     bool status;
     bool publish;
     bool clear;

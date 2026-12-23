@@ -172,9 +172,8 @@ void print_row(uint64_t tick, run_mode_t mode, const signal_payload_t *applied,
                uint64_t missed_deadlines, worker_block_t *workers,
                const controller_machine_t *machine,
                const signal_bus_t *bus, const policy_session_t *policy) {
-    uint64_t rejected = 0;
-    for (int i = 0; i < workers->worker_count; ++i)
-        rejected += atomic_load(&workers->worker[i].rejected_frames);
+    (void)workers;
+    uint64_t rejected = m->rejected_total;
     double frame_age_ms = fmax(0.0,
         (double)(monotonic_ns() - applied->monotonic_ns) / 1000000.0);
     /* Metrics are a declared eight-decimal wire format.  Compute the reported

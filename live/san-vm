@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+d="$R/sanitizer"
+bash guest-base "$d"
+mkdir -p "$d/cases" "$d/dev/shm" "$d/stubs/scx"
+touch "$d/stubs/scx/common.bpf.h" "$d/stubs/vmlinux.h"
+for so in libasan.so.8 libubsan.so.1 libstdc++.so.6 libgcc_s.so.1; do
+  cp -L "/usr/lib/x86_64-linux-gnu/$so" "$d/lib/$so"
+done
+ccflags=(-g -O1 -std=c11 -fsanitize=address,undefined -fno-omit-frame-pointer -I"$ORCH/kernel/sched_ext/include")
+for src in test_orchestra_kernel_logic test_orchestra_execution test_orchestra_bridge test_orchestra_coordination test_fair_math test_orchestra_paper_cpu test_signal_publication_stress; do
+   gcc "${ccflags[@]}" "$ORCH/tests/unit/$src.c" -pthread -lm -o "$d/cases/$src" &
+done
+gcc "${ccflags[@]}" "$ORCH/tests/security/fuzz_abi_state.c" -o "$d/cases/fuzz_abi" &
+gcc "${ccflags[@]}" "$ORCH/tools/benchmark/fair_service.c" -lm -o "$d/cases/fair_model" &
+gcc "${ccflags[@]}" -I"$ORCH/userspace/runtime" "$ORCH/tests/unit/test_policy_session.c" "$ORCH/userspace/runtime/"{policy,wire,integrity}.c -lm -o "$d/cases/test_policy_session" &
+wait
+for m in 0 1 2; do
+  gcc "${ccflags[@]}" -std=gnu11 -I"$d/stubs" -DORCHESTRA_FAIR="$m" "$ORCH/tests/unit/test_fair_bpf.c" -lm -o "$d/cases/fair$m" &
+done
+wait
+test "$(find "$d/cases" -type f |wc -l)" = 13
+cat >"$d/init" <<'INIT'
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/shm
+mount -t tmpfs tmpfs /dev/shm
+export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+for prog in /cases/*; do
+  set --
+  case "$prog" in */test_policy_session) set -- /tmp/policy.bin ;; */fuzz_abi) set -- 50000;; esac
+  if timeout -k 2 65 "$prog" "$@" >/tmp/testlog 2>&1; then
+     echo "PASS $prog"
+  else
+     echo "FAIL $prog rc=$?"
+     tail -9 /tmp/testlog|cut -c1-155
+  fi
+done
+poweroff -f
+INIT
+chmod +x "$d/init"
+python3 pack.py sanitizer >out/san.cpio
+zstd -qf -3 out/san.cpio -o out/san.zst
+timeout 270s qemu-system-x86_64 -L "$R/vmdata" -machine q35,accel=tcg -cpu max -smp 2 -m 1536 -display none -serial stdio -monitor none -nic none -no-reboot -kernel "$K/vmlinuz" -append "console=ttyS0,115200 loglevel=3 panic=1" -initrd out/san.zst

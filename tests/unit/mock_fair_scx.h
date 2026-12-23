@@ -23,14 +23,15 @@ struct cpumask { unsigned bits; };
 struct task_struct {
     u32 pid, tgid, policy;
     u64 start_boottime;
-    struct { u64 dsq_vtime; u32 weight; } scx;
+    struct { u64 dsq_vtime, slice; u32 weight, flags; } scx;
     struct { u64 sum_exec_runtime; } se;
     struct cpumask *cpus_ptr;
     void *storage;
 };
-enum { SCX_DSQ_GLOBAL = 1, SCX_DSQ_LOCAL = 2, SCX_DSQ_LOCAL_ON = 1024,
+enum { SCX_TASK_QUEUED = 1, SCX_DSQ_GLOBAL = 1, SCX_DSQ_LOCAL = 2, SCX_DSQ_LOCAL_ON = 1024,
        SCX_ENQ_HEAD = 8, SCX_ENQ_WAKEUP = 16, SCX_KICK_IDLE = 32,
-       SCX_EXIT_ERROR, SCX_EXIT_UNREG, BPF_LOCAL_STORAGE_GET_F_CREATE };
+       SCX_EXIT_UNREG = 64, SCX_EXIT_SYSRQ = 67, SCX_EXIT_ERROR = 1024,
+       SCX_EXIT_ERROR_BPF, SCX_EXIT_ERROR_STALL, BPF_LOCAL_STORAGE_GET_F_CREATE };
 #define SEC(name)
 #define __uint(name, val) int name
 #define __type(name, val) val *name
@@ -41,7 +42,7 @@ enum { SCX_DSQ_GLOBAL = 1, SCX_DSQ_LOCAL = 2, SCX_DSQ_LOCAL_ON = 1024,
 static struct bpf_spin_lock *held;
 static struct cpumask online = { .bits = 3 };
 static struct bpf_iter_scx_dsq iter;
-static struct task_struct *deferred;
+static struct task_struct *deferred, *fair_head;
 static u64 now_ns = 1, last_dsq, last_slice, last_flags, pulled;
 static int calls, failures, kicked = -1, timers, created, depth, cpu;
 static bool move_ok = true, rcu, no_storage;
@@ -64,7 +65,7 @@ static bool bpf_cpumask_test_cpu(u32 n, const struct cpumask *mask)
 #define bpf_map_update_elem(m, k, v, flags) \
     ((void)(k), (m)->value ? (memcpy((m)->value, (v), sizeof(*(m)->value)), 0) : -1)
 #define bpf_task_storage_get(m, p, v, f) (no_storage ? NULL : (p)->storage)
-#define bpf_for_each(kind, p, dsq, flags) for ((p) = deferred; (p); (p) = NULL)
+#define bpf_for_each(kind, p, dsq, flags) for ((p) = (dsq) == BRIDGE_DEFERRED_DSQ ? deferred : fair_head; (p); (p) = NULL)
 #define BPF_FOR_EACH_ITER (&iter)
 #define scx_bpf_error(...) do { failures++; } while (0)
 #define scx_bpf_select_cpu_dfl(p, prev, flags, idle) ((void)(p), (void)(flags), (void)(idle), (prev))

@@ -172,8 +172,10 @@ def main() -> None:
             "per-task timer/callback state must remain synchronized")
     enqueue_callback = function_body(
         BPF, "void BPF_STRUCT_OPS(orchestra_sched_enqueue,")
-    require("orchestra_decide(p, decision)" in enqueue_callback and
-            "orchestra_execute_action(p, enq_flags" in enqueue_callback and
+    apply = function_body(BPF, "static ORCHESTRA_NOINLINE void orchestra_apply_decision(")
+    require("int valid = orchestra_decide(p, decision)" in enqueue_callback and
+            "orchestra_apply_decision(p, enq_flags, decision, valid)" in enqueue_callback and
+            "orchestra_execute_action(p, enq_flags, &decision->directive, valid," in apply and
             "orchestra_enqueue_bridge" not in BPF,
             "registered enqueue must use the canonical decision and execution path")
     decide = function_body(BPF, "static ORCHESTRA_NOINLINE int orchestra_decide(")

@@ -94,6 +94,7 @@ check-scripts:
 	fi
 
 check-contracts:
+	@python3 live/test_checks.py
 	@set -e; for file in experiments/manifests/*.json experiments/schemas/*.json \
 		config/examples/*.json; do python3 -m json.tool "$$file" >/dev/null; done
 	@python3 tests/unit/test_module_boundaries.py

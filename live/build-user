@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -eu
+. ./env
+hard=(-O2 -std=c11 -Wall -Wextra -Werror -Wshadow -Wpedantic -Wconversion -Wformat=2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie)
+KDIR="$ORCH/kernel/sched_ext"
+for m in 0 1 2; do
+ cc "${hard[@]}" -DORCHESTRA_FAIR=$m -I"$KDIR/include" -isystem "$R/tools/usr/include" "$KDIR/loader/orchestra_loader.c" -l:libbpf.so.1 -o "$OUT/$m/orchestra_loader"
+done
+cc "${hard[@]}" -I"$KDIR/include" "$KDIR/bridge/src/"*.c -o "$OUT/orchestra_bridge"
+cc "${hard[@]}" "$KDIR/scripts/fixed_work.c" -o "$OUT/fixed_work"
+cc "${hard[@]}" "$ORCH/tools/benchmark/fair_service.c" -lm -o "$OUT/fair_service"
+cc "${hard[@]}" "$ORCH/userspace/runtime/"*.c -lm -o "$OUT/orchestra_paper_cpu"
+cc "${hard[@]}" "$R/pair.c" -o "$OUT/orchestra_pair"

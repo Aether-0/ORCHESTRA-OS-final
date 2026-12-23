@@ -146,8 +146,14 @@ the running kernel. The optional loader flag `--require-cgroup-cpu` on a
 load request fails before opening the object because CPU-controller
 compatibility is unavailable. Never activate on a system that relies on it.
 
-There was no target-matched BPF build, verification, live attachment or
-dedicated-machine comparison in this development snapshot. Review the
+The [RC2 hardware test](../../live/README.md) builds all three BPF
+variants against the included Debian 7.3.4 kernel and exercises live
+attachment in QEMU. Before continuing an ordinary task, the dispatch
+callback charges completed service and scans up to 32 queue entries for
+a peer allowed on this CPU. At most 64 successive extensions are allowed.
+Tasks with a bridge directive skip this optimization. The scan limit
+and model results do not guarantee fairness under arbitrary affinity
+constraints. Dedicated-machine measurements remain open. Review the
 [existing limitations](../../LIMITATIONS.md) and [validation plan](../development/MAJOR_UPDATE_PLAN.md).
 A storage allocation failure in init_task can reject a fork. Measure memory,
 contention, affinity, restricted CPUs, task churn and deadline backlogs.

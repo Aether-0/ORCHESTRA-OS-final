@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+. ./env
+mkdir -p iso/licenses/common iso/source
+cp /usr/share/common-licenses/{GPL-2,GPL-3,LGPL-2,LGPL-2.1,LGPL-3,Apache-2.0,BSD,Artistic} iso/licenses/common/
+for package in "linux-binary-$KVER" "linux-modules-$KVER" grub-common grub-efi-amd64-bin grub-pc-bin busybox-static libbpf1 libelf1t64 zlib1g libzstd1 libc6; do
+    cp -L "tools/usr/share/doc/$package/copyright" "iso/licenses/$package.txt"
+done
+cp "$ORCH"/{LICENSE,NOTICE} iso/licenses/
+cp packages.tsv iso/source/
+# Include the exact modified project code used for the guest.
+(cd "$ORCH"; tar --owner=0 --group=0 --numeric-owner --exclude='__pycache__' --exclude='*.pyc' --exclude='*.o' --exclude='*.so' \
+   -czf "$R/iso/source/orchestra.tar.gz" LICENSE NOTICE VERSION userspace/runtime kernel/sched_ext tools/benchmark/fair_service.c)
+cp pair.c init lab proof.awk validate.awk modules mkgrub mkiso build-bpf build-user guest-base pack.py early.cfg grub.cfg env notices iso/source/
+cp README-live.txt iso/README.txt

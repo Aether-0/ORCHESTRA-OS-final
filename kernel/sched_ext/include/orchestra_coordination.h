@@ -750,6 +750,20 @@ struct orchestra_coord_action_context {
     uint32_t fallback_reason;
 };
 
+static __always_inline void orchestra_count_action(
+    uint64_t counters[ORCHESTRA_ACTION_COUNT], uint32_t action)
+{
+    /* Keep the bounds check and map offset on the same 64-bit register.
+     * LLVM can otherwise check a truncated copy and index with the original. */
+    uint64_t action_index = action;
+#if defined(__BPF__) && !defined(ORCHESTRA_KERNEL_LOGIC_TEST)
+    __asm__ volatile("" : "+r"(action_index));
+#endif
+
+    if (action_index < ORCHESTRA_ACTION_COUNT)
+        __sync_fetch_and_add(&counters[action_index], 1);
+}
+
 static ORCHESTRA_COORD_NOINLINE void orchestra_coord_record_action_state(
     const struct orchestra_coord_action_context *context)
 {
@@ -767,15 +781,11 @@ static ORCHESTRA_COORD_NOINLINE void orchestra_coord_record_action_state(
     if (!state)
         return;
     __sync_fetch_and_add(&state->eligible_observations, 1);
-    if (policy_action < ORCHESTRA_ACTION_COUNT)
-        __sync_fetch_and_add(&state->policy_action_count[policy_action], 1);
-    if (controller_action < ORCHESTRA_ACTION_COUNT)
-        __sync_fetch_and_add(&state->controller_action_count[controller_action], 1);
-    if (capability_action < ORCHESTRA_ACTION_COUNT)
-        __sync_fetch_and_add(&state->capability_action_count[capability_action], 1);
-    if (actual_action < ORCHESTRA_ACTION_COUNT)
-        __sync_fetch_and_add(&state->coherence_hist[state_index &
-            (ORCHESTRA_COORD_STATE_CLASS_COUNT - 1u)][actual_action], 1);
+    orchestra_count_action(state->policy_action_count, policy_action);
+    orchestra_count_action(state->controller_action_count, controller_action);
+    orchestra_count_action(state->capability_action_count, capability_action);
+    orchestra_count_action(state->coherence_hist[state_index &
+        (ORCHESTRA_COORD_STATE_CLASS_COUNT - 1u)], actual_action);
     if (fallback_reason != BRIDGE_FALLBACK_NONE)
         __sync_fetch_and_add(&state->fallback_count, 1);
     if (controller_action != policy_action)
@@ -910,9 +920,8 @@ static __always_inline void orchestra_coord_record_execution(
     for (int index = 0; index < 3; index++) {
         if (states[index]) {
             __sync_fetch_and_add(&states[index]->executed_observations, 1);
-            if (actual_action < ORCHESTRA_ACTION_COUNT)
-                __sync_fetch_and_add(&states[index]->actual_action_count[
-                    actual_action], 1);
+            orchestra_count_action(states[index]->actual_action_count,
+                                   actual_action);
             if (actual_action == policy_action)
                 __sync_fetch_and_add(&states[index]->policy_compliance_count, 1);
             if (actual_action == capability_action)

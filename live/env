@@ -1,0 +1,9 @@
+R="$PWD"
+export R
+export PATH="$R/tools/usr/bin:$R/tools/usr/sbin:$R/tools/bin:$R/tools/sbin:$PATH"
+export LD_LIBRARY_PATH="$R/shared"
+export KVER=7.3.4+deb13-amd64
+export KS="$R/src/linux-source-7.3"
+export K="$R/tools/usr/lib/modules/$KVER"
+export ORCH="$R/src/orchestra"
+export OUT="$R/out"

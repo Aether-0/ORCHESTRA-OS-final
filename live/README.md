@@ -1,0 +1,96 @@
+# ORCHESTRA-OS live hardware test RC2
+
+This builds a disposable amd64 Linux environment for scheduler experiments.
+It starts with sched_ext disabled and offers three opt-in kernel trials.
+The target is Debian 13 with the 7.3.4+deb13-amd64 backport. The image has
+no installer, persistent results, networking or signed Secure Boot loader.
+Use a spare PC with 2 GiB of RAM or more and a wired keyboard. CPU cgroup
+controls are unsupported. Read [the operator guide](README-live.txt)
+before writing the image to a spare USB drive.
+
+## Build from a checkout
+
+Use an ordinary Debian 13 amd64 account and a fresh build directory.
+Allow 5 GiB for the toolchain, extracted source headers and test files.
+Install build-essential, git, python3, curl, xz-utils, zstd, binutils,
+libllvm19, libbpf1, libelf1t64 and the usual Debian shared libraries for
+Clang, QEMU, kmod, GRUB and xorriso. Run from the repository root.
+
+```sh
+set -eu
+build=$(mktemp -d)
+cp -a live/. "$build/"
+mkdir -p "$build/src/orchestra"
+git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
+cd "$build"
+bash rebuild
+sha256sum out/ORCHESTRA-OS-RC2-amd64.iso
+```
+
+The standalone kit already has the build layout. Run `bash rebuild` in a
+fresh extraction. The script checks each package against packages.tsv.
+An absolute DEB_CACHE path can supply the original packages. If a mirror
+has rotated a package, put the matching Debian snapshot in the cache
+and retain the digest check. Build timestamps and filesystem identifiers
+vary. Compare the kernel, initramfs contents and scheduler binaries when
+checking a separate build.
+
+## Verify the result
+
+```sh
+. ./env
+python3 test_checks.py
+python3 test_checks.py busybox awk
+python3 qtest.py uefi usb 12345ld
+python3 qtest.py bios usb 12345ld
+bash checks
+bash analysis-check
+bash san-vm
+bash deadline-vm
+```
+
+The QEMU runs use TCG, emulated USB media, a virtual keyboard and no
+network device. Test one VM at a time for timing. Inspect tests/*.serial
+and the screen captures. The keyboard driver accepts a reported timing
+warning as a completed interaction and prints it separately. It rejects
+missing results, false completion after cancellation and failed cleanup.
+The host suite disables leak detection for restricted environments.
+The sanitizer VM enables it. Check all 13 case results.
+
+## Interpreting the evidence
+
+- A clean run has 30 frames, four eligible workers, 120 acknowledgments
+  and zero missed deadlines, rejected frames or action errors. The menu
+  rejects a short or malformed trace, a changed schema, insufficient
+  coverage, a bridge failure and an unexpected scheduler owner. Timing
+  deviations and incomplete acknowledgments within the safety limits warn.
+- Test 3 compares nice 0 with +5 and +19 on one CPU. Both tasks must
+  receive CPU time. The normal-weight worker should get 65–85% and at
+  least 96%, respectively. The Linux and ORCHESTRA shares must agree
+  within five percentage points. These are short experiment thresholds.
+- Tests 4 and 5 use a fresh attach. With ORCHESTRA_OBSERVE=1 the bridge
+  samples the previous generation before replacement and the last one
+  at EOF, while worker identities are still alive. Each OBS line contains
+  the epoch, TID, start time, generation, requested action, accepted
+  action mask after policy adjustment, dispatch mask, running mask,
+  effective mask, fallback flag, execution error flag, most recent
+  fallback reason, published wire action and migration hint miss. Each mask uses bits 0–4 for
+  RUN, SLEEP, MIGRATE, THROTTLE and YIELD. A generation can see several
+  actions. Credit for an effective action requires all four stages.
+  Adaptive migration is a placement hint. Running on another CPU counts
+  toward running coverage and triggers WARN. It earns no migration credit.
+  A hard callback error or a missing execution record fails the trial.
+- A test can show full execution coverage with fewer request matches.
+  Controller overrides, changed sleep requests and transient publication
+  fallbacks contribute to the difference. Matching only RUN triggers a
+  warning. The callbacks cannot establish a speed benefit, a precise
+  delay or long-term fairness. The kernel CSV keeps effective successes
+  separate from publication acknowledgments. Read the OBS records for
+  kernel execution evidence.
+- The canonical runtime uses BRIDGE_STREAM_F_SESSION. A single controller
+  session claims the local stream lock and translates its new sequence
+  under the writer lock. An epoch or competing writer change invalidates
+  it. Absolute sequence checks remain in place for other publishers.
+- QEMU can verify the loader, callbacks, cleanup and menu. Physical
+  firmware, keyboard support and scheduling latency still need testing.
+  Stop on FAIL or STOP. Photograph each test, L and D before powering off.
