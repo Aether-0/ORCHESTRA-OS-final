@@ -21,6 +21,7 @@ struct scx_init_task_args { bool fork; };
 struct scx_exit_info { int kind; };
 struct cpumask { unsigned bits; };
 struct task_struct {
+    int assigned_cpu;
     u32 pid, tgid, policy;
     u64 start_boottime;
     struct { u64 dsq_vtime, slice; u32 weight, flags; } scx;
@@ -53,6 +54,7 @@ static void bpf_rcu_read_unlock(void) { assert(rcu); rcu = false; }
 static u64 bpf_ktime_get_ns(void) { assert(!held); return now_ns; }
 static int bpf_get_smp_processor_id(void) { return cpu; }
 static int bpf_get_numa_node_id(void) { return 0; }
+static int scx_bpf_task_cpu(const struct task_struct *p) { return p->assigned_cpu; }
 static int scx_bpf_nr_cpu_ids(void) { return 2; }
 static const struct cpumask *scx_bpf_get_online_cpumask(void) { return &online; }
 static void scx_bpf_put_cpumask(const struct cpumask *mask) { assert(mask == &online); }

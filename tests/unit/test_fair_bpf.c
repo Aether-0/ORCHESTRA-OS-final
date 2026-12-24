@@ -190,7 +190,29 @@ static void check_actions(void)
     struct bridge_task_state *state = orch_task_state.value;
     struct orch_fair_stats *stats = orch_fair_cpu.value;
     u64 debt = s->vtime;
+    /* CPU of the callback and CPU of the task can disagree both ways. */
+    struct decision_snapshot_v8 decision = {0};
+    decision.action_capability_mask = decision.capability_flags = ~0u;
+    decision.directive.action = ORCHESTRA_ACTION_MIGRATE;
+    decision.directive.target_cpu = 1;
+    cpu = 1;
+    proc.assigned_cpu = 0;
+    orchestra_validate_action(&proc, &decision);
+    assert(decision.directive.action == ORCHESTRA_ACTION_MIGRATE);
+    cpu = 0;
+    proc.assigned_cpu = 1;
+    orchestra_validate_action(&proc, &decision);
+    assert(decision.directive.action == ORCHESTRA_ACTION_RUN);
+    assert(decision.migration_outcome == ORCHESTRA_MIGRATE_V8_ALREADY_LOCAL);
+    proc.assigned_cpu = 0;
+
     issue(ORCHESTRA_ACTION_RUN, 0);
+    struct orchestra_task_identity id = task_identity(&proc);
+    u64 gen = orch_task_tel.value->generation;
+    record_dispatched(&id, gen - 1, ORCHESTRA_ACTION_YIELD, -1,
+                      ORCHESTRA_MIGRATE_V8_NONE);
+    assert(orch_task_tel.value->generation == gen);
+    assert(orch_task_tel.value->action == ORCHESTRA_ACTION_RUN);
     run_for(200000);
     assert(orch_task_tel.value->observed &
            bridge_observed_bit(BRIDGE_OBS_EFFECTIVE, ORCHESTRA_ACTION_RUN));

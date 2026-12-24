@@ -134,6 +134,15 @@ int main(void)
     task.runtime_used_ns = UINT64_MAX - 2;
     execute(ORCHESTRA_ACTION_THROTTLE, 240, 245);
     assert(counters.runtime_ns == UINT64_MAX && task.runtime_used_ns == UINT64_MAX);
+    /* Acceptance alone cannot prove the requested action was executed. */
+    uint64_t count = counters.effective_count, events = recorded;
+    counters.observed = bridge_observed_bit(BRIDGE_OBS_ACCEPTED, task.action);
+    clock_ns = 260;
+    orchestra_sched_running(&worker);
+    clock_ns = 265;
+    orchestra_sched_stopping(&worker, false);
+    assert(counters.effective_count == count && recorded == events);
+    assert(counters.observed == bridge_observed_bit(BRIDGE_OBS_ACCEPTED, task.action));
     puts("PASS sched_ext running/stopping, five actions, generation and accounting");
     return 0;
 }

@@ -391,8 +391,33 @@ static void test_stream_resume(void)
     assert(!next_stream_signal(NULL, &signal, &control, 34, &next));
 }
 
+static void test_final_observation(void)
+{
+    const struct stream_ticket ticket = { .generation = 12 };
+    struct bridge_task_telemetry t = {
+        .generation = 11, .observed = bridge_observed_bit(BRIDGE_OBS_RUNNING, 0)
+    };
+
+    assert(!await_execution(0, 11, &ticket, &t));
+    assert(!await_execution(10, 9, &ticket, &t));
+    assert(await_execution(10, 11, &ticket, &t));
+    t.generation = 12;
+    assert(!await_execution(10, 11, &ticket, &t));
+    t.observed = bridge_observed_bit(BRIDGE_OBS_DISPATCHED, 3);
+    assert(await_execution(10, 10 + OBSERVATION_GRACE_NS - 1, &ticket, &t));
+    assert(!await_execution(10, 10 + OBSERVATION_GRACE_NS, &ticket, &t));
+    t.observed = BRIDGE_OBS_ERROR;
+    assert(!await_execution(10, 11, &ticket, &t));
+    t.observed = BRIDGE_OBS_HINT_MISS;
+    assert(!await_execution(10, 11, &ticket, &t));
+    t.generation++;
+    t.observed = 0;
+    assert(!await_execution(10, 11, &ticket, &t));
+}
+
 int main(void)
 {
+    test_final_observation();
     test_stream_resume();
     test_elapsed_stream_sleep();
     test_checked_parsing();

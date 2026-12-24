@@ -249,11 +249,10 @@ native feedback controller before draining deferred work, including while
 the global RUN queue remains busy. These stages use separate bounded stack
 frames; decision snapshots use internal per-CPU working maps.
 
-THROTTLE accounting is generation-scoped. A newly published generation, or a
-change into THROTTLE, starts a fresh period with zero charged runtime. Requeues
-for that same generation preserve charged runtime until the budget is exhausted
-or the period rolls over. Runtime accumulated under an earlier RUN generation
-is therefore not inherited by a newly published THROTTLE generation.
+A renewal of an active THROTTLE directive preserves the charged runtime
+until the period rolls over. Changing into THROTTLE starts a fresh period.
+A new generation resets the per-command observation bits independently of
+the service already charged to the task.
 Targeted bridge status reports the corresponding `task_state` generation,
 action, period start, charged runtime, eligibility deadline, and state flags so
 the scheduler/telemetry correlation can be checked directly.

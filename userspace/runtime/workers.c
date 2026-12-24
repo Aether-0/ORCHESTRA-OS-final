@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -104,6 +105,15 @@ static bool begin_qtable_access(const signal_bus_t *bus, worker_state_t *ws) {
 
 static void end_qtable_access(worker_state_t *ws) {
     atomic_store_explicit(&ws->q_update_active, 0, memory_order_seq_cst);
+}
+
+static bool action_due(const worker_snapshot_t *snapshot, bool kernel) {
+    /* A fallback is a local safety loop until the next fresh decision.
+     * A verified decision, including a failed action, is consumed once. */
+    if (snapshot->fallback_active) return !kernel;
+    return snapshot->accepted_sequence != 0 &&
+           (!snapshot->action_attempted ||
+            snapshot->action_sequence != snapshot->accepted_sequence);
 }
 
 static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates,
@@ -230,10 +240,10 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
         }
 
         worker_snapshot_t action_snapshot;
-        if (read_worker_snapshot(ws, &action_snapshot)) {
+        bool kernel = atomic_load_explicit(&bus->kernel_bridge_enabled, memory_order_acquire);
+        if (read_worker_snapshot(ws, &action_snapshot) && action_due(&action_snapshot, kernel)) {
             action_observation_t observation;
-            if (atomic_load_explicit(&bus->kernel_bridge_enabled,
-                                     memory_order_relaxed)) {
+            if (kernel) {
                 uint64_t wait_ns = frame_result == FRAME_VALID ? frame.max_age_ns
                     : (have_last_good ? last_good.max_age_ns
                                       : UINT64_C(100000000));
@@ -256,7 +266,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                     .action_attempt_result = accepted
                         ? ACTION_ATTEMPT_SUCCEEDED : ACTION_ATTEMPT_FAILED,
                     .action_errno = accepted ? 0 : EIO,
-                    .cpu_before_action = sched_getcpu(),
+                    .cpu_before_action = action_snapshot.cpu_before_action,
                     .requested_cpu = -1,
                     .requested_cpu_valid = false,
                     .cpu_after_action = sched_getcpu(),
@@ -274,8 +284,10 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
             record_worker_action_observation(ws, &observation,
                                              action_snapshot.accepted_sequence);
             if (observation.fatal_process_state) {
-                atomic_store_explicit(&bus->stop, 1, memory_order_release);
-                break;
+                /* The worker's signal bus is read-only. Only the parent
+                 * can stop its siblings or decide to persist a policy. */
+                atomic_store_explicit(&ws->alive, 0, memory_order_release);
+                _exit(2);
             }
         }
         atomic_fetch_add(&ws->heartbeat, 1u);
@@ -289,9 +301,14 @@ int spawn_worker(signal_bus_t *bus, signal_reader_gates_t *gates,
                  worker_block_t *workers, int index,
                  const uint8_t master[MASTER_KEY_SIZE], run_mode_t mode,
                  uint64_t base_seed, pid_t *pid_out) {
+    pid_t owner = getpid();
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        /* Avoid orphaned workers or streams if the parent dies before
+         * normal cleanup. Cover the window between fork and prctl too. */
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != owner)
+            _exit(125);
         if (index < workers->rt_exempt_count
             && realtime_bypass_loop(bus, &workers->worker[index], index))
             _exit(0);
@@ -325,25 +342,40 @@ int actual_rt_exempt_count(const worker_block_t *workers) {
     return count;
 }
 
-static int reap_workers_nonblocking(pid_t pids[MAX_WORKERS], int count) {
+/* Only the parent owns child status. Clear reaped slots before any kill
+ * so that a recycled PID can never receive a cleanup signal. */
+static int reap_workers_nonblocking(pid_t pids[MAX_WORKERS], int count,
+                                    bool stopping, bool *failed) {
     int remaining = 0;
     for (int i = 0; i < count; ++i) {
         if (pids[i] <= 0) continue;
         pid_t result;
+        int status = 0;
         do {
-            result = waitpid(pids[i], NULL, WNOHANG);
+            result = waitpid(pids[i], &status, WNOHANG);
         } while (result < 0 && errno == EINTR);
-        if (result == pids[i] || (result < 0 && errno == ECHILD)) {
-            pids[i] = 0;
-        } else {
+        if (result == 0) {
             remaining++;
+            continue;
         }
+        if (result < 0 || !stopping || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "Worker %d ended unexpectedly (pid=%ld, wait status=%d)\n",
+                    i, (long)pids[i], result < 0 ? -1 : status);
+            *failed = true;
+        }
+        pids[i] = 0;
     }
     return remaining;
 }
 
-void stop_and_reap_workers(signal_bus_t *bus,
+bool workers_still_running(pid_t pids[MAX_WORKERS], int count) {
+    bool failed = false;
+    return reap_workers_nonblocking(pids, count, false, &failed) == count && !failed;
+}
+
+bool stop_and_reap_workers(signal_bus_t *bus,
                            pid_t pids[MAX_WORKERS], int count) {
+    bool failed = !workers_still_running(pids, count);
     atomic_store(&bus->stop, 1);
     for (int i = 0; i < count; ++i) {
         if (pids[i] > 0 && kill(pids[i], SIGTERM) != 0 && errno != ESRCH)
@@ -351,13 +383,14 @@ void stop_and_reap_workers(signal_bus_t *bus,
     }
 
     uint64_t deadline = monotonic_ns() + UINT64_C(2000000000);
-    int remaining = reap_workers_nonblocking(pids, count);
+    int remaining = reap_workers_nonblocking(pids, count, true, &failed);
     while (remaining > 0 && monotonic_ns() < deadline) {
         sleep_ms(10);
-        remaining = reap_workers_nonblocking(pids, count);
+        remaining = reap_workers_nonblocking(pids, count, true, &failed);
     }
 
     if (remaining > 0) {
+        failed = true;
         for (int i = 0; i < count; ++i) {
             if (pids[i] > 0 && kill(pids[i], SIGKILL) != 0 && errno != ESRCH)
                 perror("kill(SIGKILL)");
@@ -365,11 +398,12 @@ void stop_and_reap_workers(signal_bus_t *bus,
         deadline = monotonic_ns() + UINT64_C(1000000000);
         while (remaining > 0 && monotonic_ns() < deadline) {
             sleep_ms(10);
-            remaining = reap_workers_nonblocking(pids, count);
+            remaining = reap_workers_nonblocking(pids, count, true, &failed);
         }
     }
 
     if (remaining > 0)
         fprintf(stderr, "Warning: %d worker(s) could not be reaped within the bounded cleanup window.\n",
                 remaining);
+    return remaining == 0 && !failed;
 }

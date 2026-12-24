@@ -119,7 +119,7 @@ stream() {
     run_paper "$1" --mode orchestra --kernel-bridge /bin/orchestra_bridge || return 1
     timeout -k 1 5 orchestra_bridge --status >"$1.status" 2>"$1.err" || return 1
     frames=$(awk 'END{print NR-1}' "$1.csv")
-    proof=$(awk -v trial="$1" -v frames="$frames" -f /bin/proof.awk "$1.status" "$1.log")
+    proof=$(awk -v trial="$1" -v frames="$frames" -f /bin/proof.awk "$1.status" "$1.log" "$1.csv")
     ok=$?
     note "$proof"
     if [ "$ok" = 2 ]; then
@@ -190,7 +190,7 @@ fw=BIOS
 mark "START $fw $(uname -r) file-check=OK"
 while :; do
     printf '\033[2J\033[H'
-    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 02'
+    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 03'
     echo '  ------------------------------------------------------------------'
     echo "  Linux $(uname -r)     $fw     sched_ext $(state)"
     echo "  Offline   |   RAM only   |   No installer   |   US keyboard"

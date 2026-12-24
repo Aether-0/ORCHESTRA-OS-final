@@ -115,6 +115,10 @@ int run_experiment(const run_options_t *opts) {
         goto cleanup;
     }
 
+    /* Establish the selected backend before workers can execute the
+     * first decision. Start the bridge after forking to avoid leaked pipes. */
+    if (kernel_bridge_path)
+        atomic_store_explicit(&bus->kernel_bridge_enabled, 1, memory_order_release);
     for (int i = 0; i < worker_count; ++i) {
         if (spawn_worker(bus, gates, workers, i, master, mode, effective_seed,
                          &pids[i]) != 0) {
@@ -134,7 +138,6 @@ int run_experiment(const run_options_t *opts) {
                     kernel_bridge_path, strerror(errno));
             goto cleanup;
         }
-        atomic_store_explicit(&bus->kernel_bridge_enabled, 1, memory_order_release);
     }
 
     int admitted_rt_exempt = actual_rt_exempt_count(workers);
@@ -193,13 +196,18 @@ int run_experiment(const run_options_t *opts) {
     };
 
     print_header();
+    if (fflush(stdout) == EOF || ferror(stdout)) {
+        fprintf(stderr, "Cannot write CSV header\n");
+        goto cleanup;
+    }
 
     while (!stop_requested() && !atomic_load(&bus->stop)) {
         sleep_until_ns(next_publish_ns);
         if (stop_requested() || atomic_load(&bus->stop)) break;
+        if (!workers_still_running(pids, spawned_workers)) goto cleanup;
         if (!read_cpu_sample(&cur_cpu_sample)) {
-            next_publish_ns += interval_ns;
-            continue;
+            fprintf(stderr, "Cannot read CPU counters during evaluation\n");
+            goto cleanup;
         }
         double cpu_now = cpu_usage_between(&prev_cpu_sample, &cur_cpu_sample);
         prev_cpu_sample = cur_cpu_sample;
@@ -265,25 +273,19 @@ int run_experiment(const run_options_t *opts) {
         }
         tick = candidate_sequence;
 
-        /* A kernel worker cannot acknowledge a directive until the bridge
-         * has published it. Start as soon as all decisions are visible,
-         * leaving the rest of this interval for publication and execution. */
-        if (kernel_session.active)
-            /* A delayed timer can wake after the nominal half tick.
-             * Bound this wait from publication, not the stale timer. The
-             * absolute schedule below still accounts for every missed tick. */
-            wait_for_worker_decisions(workers, applied.sequence,
-                                      applied.monotonic_ns + interval_ns / 2u);
-        else
-            sleep_until_ns(next_publish_ns + interval_ns / 2u);
-        /* Worker actions are asynchronous. Give every eligible worker the
-         * remainder of this publication interval to complete the current
-         * sequence before taking the coordination snapshot. A genuinely late
-         * worker remains incomplete and is reflected by S1/S2 and deadline
-         * telemetry; the wait never crosses the next publication deadline. */
-        if (!kernel_session.active && !tamper)
-            wait_for_worker_sequence(workers, applied.sequence,
-                                     next_publish_ns + interval_ns * 9u / 10u);
+        /* The nominal timer can already be in the past when the frame
+         * is published. Give both backends time relative to this frame.
+         * Preserve the absolute cadence below so late ticks are counted. */
+        uint64_t half_tick = applied.monotonic_ns + interval_ns / 2u;
+        uint64_t sample_deadline = applied.monotonic_ns + interval_ns * 9u / 10u;
+        if (kernel_session.active) {
+            /* A worker can only acknowledge after bridge publication. */
+            wait_for_worker_decisions(workers, applied.sequence, half_tick);
+        } else {
+            sleep_until_ns(half_tick);
+            if (!tamper)
+                wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
+        }
 
         double metric_forecast_error = mode == MODE_BASELINE ? 0.0 : forecast_error;
         coord_metrics_t metrics = compute_metrics(workers, &applied,
@@ -305,8 +307,7 @@ int run_experiment(const run_options_t *opts) {
         if (kernel_session.active) {
             /* The first snapshot feeds the controller. Give workers time
              * to acknowledge the reply before collecting this CSV row. */
-            wait_for_worker_sequence(workers, applied.sequence,
-                                     applied.monotonic_ns + interval_ns * 9u / 10u);
+            wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
             metrics = compute_metrics(workers, &applied, metric_forecast_error,
                                       interval_ms, &burst_tracker);
         }
@@ -352,8 +353,13 @@ int run_experiment(const run_options_t *opts) {
             missed_deadlines++;
         }
 
+        if (!workers_still_running(pids, spawned_workers)) goto cleanup;
         print_row(tick, mode, &applied, &next, &metrics, &event,
                   metric_forecast_error, missed_deadlines, workers, &machine, bus, &policy);
+        if (ferror(stdout)) {
+            fprintf(stderr, "Cannot write CSV row %llu\n", (unsigned long long)tick);
+            goto cleanup;
+        }
 
         now = monotonic_ns();
         if (duration_sec > 0
@@ -361,13 +367,14 @@ int run_experiment(const run_options_t *opts) {
             break;
     }
 
-    status = 0;
+    if (tick && fflush(stdout) == 0 && !ferror(stdout)) status = 0;
 cleanup:
     /* EOF samples the last per-task generation before ops.disable
      * removes the worker records. Never hide a failed bridge exit. */
     if (kernel_session.active && !kernel_bridge_stop(&kernel_session))
         status = 1;
-    if (spawned_workers) stop_and_reap_workers(bus, pids, spawned_workers);
+    if (spawned_workers && !stop_and_reap_workers(bus, pids, spawned_workers))
+        status = 1;
     if (status == 0) {
         print_signal_publication_diagnostics(bus, workers);
         if (policy_out_path) {

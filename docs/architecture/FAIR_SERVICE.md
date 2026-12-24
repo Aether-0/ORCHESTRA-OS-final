@@ -146,7 +146,7 @@ the running kernel. The optional loader flag `--require-cgroup-cpu` on a
 load request fails before opening the object because CPU-controller
 compatibility is unavailable. Never activate on a system that relies on it.
 
-The [RC2 hardware test](../../live/README.md) builds all three BPF
+The [RC3 hardware test](../../live/README.md) builds all three BPF
 variants against the included Debian 7.3.4 kernel and exercises live
 attachment in QEMU. Before continuing an ordinary task, the dispatch
 callback charges completed service and scans up to 32 queue entries for

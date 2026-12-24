@@ -1480,6 +1480,32 @@ static bool test_effective_metric_aggregation(void) {
     return true;
 }
 
+static bool test_one_action_per_decision(void) {
+    worker_snapshot_t snap = {0};
+    CHECK(!action_due(&snap, false));
+    snap.accepted_sequence = 10;
+    CHECK(action_due(&snap, true));
+    snap.action_sequence = 10;
+    snap.action_attempted = true;
+    CHECK(!action_due(&snap, true) && !action_due(&snap, false));
+    snap.accepted_sequence++;
+    CHECK(action_due(&snap, false));
+    snap.fallback_active = true;
+    CHECK(action_due(&snap, false) && !action_due(&snap, true));
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    CHECK(migration_target(&mask, 3, 0) == -1);
+    CPU_SET(3, &mask);
+    CHECK(migration_target(&mask, 3, 1) == 3);
+    CPU_SET(7, &mask);
+    CPU_SET(11, &mask);
+    CHECK(migration_target(&mask, 3, 0) == 7);
+    CHECK(migration_target(&mask, 3, 1) == 11);
+    CHECK(migration_target(&mask, 11, 2) == 3);
+    CHECK(migration_target(&mask, -1, 2) == 11);
+    return true;
+}
+
 static bool test_worker_sequence_completion_gate(void) {
     worker_block_t workers;
     action_observation_t observation = test_observation(ACT_RUN);
@@ -1980,6 +2006,7 @@ int main(void) {
         {"policy_aggregation_excludes_rt", test_policy_aggregation_excludes_rt},
         {"policy_atomic_save_uses_private_temp", test_policy_atomic_save_uses_private_temp},
         {"consensus_blending_and_timeout", test_consensus_blending},
+        {"one_action_per_decision", test_one_action_per_decision},
         {"bridge_ipc_deadline_and_stop", test_bridge_ipc_deadline_and_stop}
     };
     const size_t test_count = sizeof(tests) / sizeof(tests[0]);

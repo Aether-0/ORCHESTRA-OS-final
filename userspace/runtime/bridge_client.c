@@ -11,12 +11,14 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "../../kernel/sched_ext/include/orchestra_bridge_abi_v2.h"
 
 #include "bridge_client.h"
+#include "actions.h"
 #include "clock.h"
 #include "shared.h"
 
@@ -92,6 +94,21 @@ static void kernel_bridge_close_fds(kernel_bridge_session_t *session) {
 }
 
 
+/* Keep pipe endpoints out of the standard descriptor range. A service may
+ * start with stdin closed. A no-op dup2(0, 0) would retain O_CLOEXEC and
+ * closing the original descriptors would then close the child's stdin. */
+static bool stream_pipe(int fd[2]) {
+    if (pipe2(fd, O_CLOEXEC) != 0) return false;
+    for (int i = 0; i < 2; i++) {
+        if (fd[i] > STDERR_FILENO) continue;
+        int copy = fcntl(fd[i], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (copy < 0) return false;
+        close(fd[i]);
+        fd[i] = copy;
+    }
+    return true;
+}
+
 bool kernel_bridge_start(kernel_bridge_session_t *session,
                          const char *bridge_path) {
     int requests[2] = {-1, -1};
@@ -101,13 +118,16 @@ bool kernel_bridge_start(kernel_bridge_session_t *session,
     memset(session, 0, sizeof(*session));
     session->request_fd = -1;
     session->response_fd = -1;
-    if (pipe2(requests, O_CLOEXEC) != 0 || pipe2(responses, O_CLOEXEC) != 0) {
+    if (!stream_pipe(requests) || !stream_pipe(responses)) {
+        int saved_errno = errno;
         if (requests[0] >= 0) close(requests[0]);
         if (requests[1] >= 0) close(requests[1]);
         if (responses[0] >= 0) close(responses[0]);
         if (responses[1] >= 0) close(responses[1]);
+        errno = saved_errno;
         return false;
     }
+    pid_t owner = getpid();
     pid = fork();
     if (pid < 0) {
         close(requests[0]); close(requests[1]);
@@ -115,6 +135,10 @@ bool kernel_bridge_start(kernel_bridge_session_t *session,
         return false;
     }
     if (pid == 0) {
+        /* Avoid orphaned workers or streams if the parent dies before
+         * normal cleanup. Cover the window between fork and prctl too. */
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != owner)
+            _exit(125);
         if (dup2(requests[0], STDIN_FILENO) < 0
             || dup2(responses[1], STDOUT_FILENO) < 0)
             _exit(126);
@@ -164,20 +188,6 @@ bool kernel_bridge_stop(kernel_bridge_session_t *session) {
     fprintf(stderr, "Bridge child did not reap within the shutdown deadline\n");
     session->active = false;
     return false;
-}
-
-static int choose_migration_cpu_for_pid(pid_t pid, int worker_index) {
-    cpu_set_t allowed;
-    int first = -1;
-
-    CPU_ZERO(&allowed);
-    if (sched_getaffinity(pid, sizeof(allowed), &allowed) != 0) return -1;
-    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-        if (!CPU_ISSET((size_t)(unsigned int)cpu, &allowed)) continue;
-        if (first < 0) first = cpu;
-        if ((cpu + worker_index) % 2 == 0) return cpu;
-    }
-    return first;
 }
 
 static uint32_t signal_permille(double value) {
@@ -253,7 +263,10 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
         request.throttle_period_ns = UINT64_C(27000000);
         request.throttle_budget_ns = UINT64_C(2000000);
     } else if (snapshot->action == ACT_MIGRATE) {
-        int target = choose_migration_cpu_for_pid(tid, worker_index);
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        if (sched_getaffinity(tid, sizeof(allowed), &allowed) != 0) return false;
+        int target = migration_target(&allowed, snapshot->cpu_before_action, worker_index);
         if (target < 0) return false;
         request.target_cpu = (uint32_t)target;
     }
@@ -265,6 +278,17 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
         || response.sequence != request.sequence) {
         return false;
     }
+    /* The first response can follow a previous controller session. From
+     * then on the writer lock guarantees exactly one reservation per reply. */
+    if (!response.generation || (session->last_generation &&
+        (session->last_generation == UINT64_MAX ||
+         response.generation != session->last_generation + 1u))) {
+        fprintf(stderr, "Invalid bridge generation %llu after %llu (status=%d)\n",
+                (unsigned long long)response.generation,
+                (unsigned long long)session->last_generation, response.status);
+        return false;
+    }
+    session->last_generation = response.generation;
     atomic_store_explicit(&worker->kernel_publish_status, response.status,
                           memory_order_relaxed);
     atomic_store_explicit(&worker->kernel_publish_sequence,
@@ -291,15 +315,26 @@ bool publish_kernel_decisions(kernel_bridge_session_t *session,
                               uint64_t policy_generation) {
     bool all_ok = true;
     bool signal_published = false;
+    worker_snapshot_t decisions[MAX_WORKERS];
 
+    if (workers->worker_count <= 0 || workers->worker_count > MAX_WORKERS)
+        return false;
+    /* Do not publish the first task until the full local frame is ready.
+     * Remote I/O errors still terminate the trial and suppress checkpoints. */
     for (int i = 0; i < workers->worker_count; ++i) {
-        worker_snapshot_t snapshot;
-        if (!read_worker_snapshot(&workers->worker[i], &snapshot)
-            || !snapshot.alive || snapshot.exempt_rt
-            || snapshot.accepted_sequence != frame_sequence)
-            continue;
+        if (!read_worker_snapshot(&workers->worker[i], &decisions[i]) ||
+            !decisions[i].alive || pids[i] <= 0 ||
+            (!decisions[i].exempt_rt && (decisions[i].fallback_active ||
+             decisions[i].accepted_sequence != frame_sequence))) {
+            fprintf(stderr, "Worker %d unavailable for bridge frame %llu\n",
+                    i, (unsigned long long)frame_sequence);
+            return false;
+        }
+    }
+    for (int i = 0; i < workers->worker_count; ++i) {
+        if (decisions[i].exempt_rt) continue;
         if (!kernel_bridge_publish(session, &workers->worker[i], pids[i], i,
-                                   &snapshot, signal, metrics,
+                                   &decisions[i], signal, metrics,
                                    !signal_published, true,
                                    frame_max_age_ns,
                                    (uint32_t)atomic_load_explicit(

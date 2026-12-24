@@ -441,9 +441,12 @@ static __always_inline void record_dispatched(
         tel_inc(&tel->dispatched_action_count);
     if (task_tel) {
         bpf_spin_lock(&task_tel->lock);
-        if (task_tel->generation != generation)
-            task_tel->observed = 0;
-        task_tel->generation = generation;
+        /* Only acceptance starts an observation window. A late timer
+         * completion must never replace the next command's evidence. */
+        if (!generation || task_tel->generation != generation) {
+            bpf_spin_unlock(&task_tel->lock);
+            return;
+        }
         task_tel->observed |= bridge_observed_bit(BRIDGE_OBS_DISPATCHED, action);
         task_tel->action = action;
         task_tel->dispatched_cpu = cpu;
