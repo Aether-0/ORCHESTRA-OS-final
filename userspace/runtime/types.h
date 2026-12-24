@@ -83,6 +83,7 @@ typedef struct {
     _Atomic int policy_exploration_enabled;
     _Atomic int policy_consensus_enabled;
     _Atomic int kernel_bridge_enabled;
+    _Atomic uint32_t frame_event;
 } signal_bus_t;
 
 typedef struct {
@@ -134,6 +135,8 @@ _Static_assert(_Alignof(generation_signal_publication_t)
 typedef struct {
     int worker_count;
     int rt_exempt_count;
+    _Atomic uint32_t progress_event;
+    _Atomic uint32_t reply_event;
     worker_state_t worker[MAX_WORKERS];
 } worker_block_t;
 

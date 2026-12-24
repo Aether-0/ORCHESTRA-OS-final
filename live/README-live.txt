@@ -1,10 +1,10 @@
-ORCHESTRA-OS  /  Live hardware test RC 03  /  amd64  /  2026-12-23
+ORCHESTRA-OS  /  Live hardware test RC 04  /  amd64  /  2026-12-24
 ==================================================================
 
 Offline test environment based on Debian 13 packages, Linux 7.3.4
 from Debian backports, BusyBox and GRUB. This is a custom test image.
-ORCHESTRA-OS-final main 4704208af2915aad0417212f58a540f6a3341818
-plus the RC3 changes in source/.
+ORCHESTRA-OS-final main c9b674515d68cf76a5d833ca93c34b3560453785
+plus the RC4 changes in source/.
 
 Use a spare 64-bit Intel or AMD PC with at least 2 GiB of RAM and a wired
 keyboard. Write the complete ISO as a raw disk image to a disposable USB
@@ -44,8 +44,11 @@ Each signal's four requests are checked against the CSV action counts.
 Adaptive migration is a hint. A missed target warns and earns no migration
 credit. Effective results require the corresponding callback outcome. Request matched counts the subset
 where the action matched the bridge request. Overrides and fallback can
-cause a difference. One generation may exhibit multiple actions. A PASS
-checks the lifecycle only. It cannot prove an exact delay, a migration
+cause a difference. Each match fraction uses requests for that action.
+A zero denominator means the action was untested. Unstable or expired
+publication warnings require a repeat. A failed CSV stays failed even
+when the kernel shows execution. One generation can show several actions.
+A PASS checks the lifecycle only. It cannot prove an exact delay, a migration
 for every request or a sustained service guarantee. If timing or worker
 acks are incomplete, repeat the test. A run matching only RUN also warns. Capture L and D before shutdown.
 No cgroup CPU control, hard real-time or suspend/resume validation.

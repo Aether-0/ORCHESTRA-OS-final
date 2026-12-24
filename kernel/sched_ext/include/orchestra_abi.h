@@ -41,6 +41,11 @@ enum orchestra_policy_mode {
     ORCHESTRA_POLICY_COUNT = 3
 };
 
+/* Initial controller thresholds for an untrained signal publisher.
+ * The live controller owns subsequent adjustments. */
+#define ORCHESTRA_DEFAULT_MIGRATION_PERMILLE 500u
+#define ORCHESTRA_DEFAULT_YIELD_PERMILLE 600u
+
 #define ORCHESTRA_CPU_ANY 0xffffffffu
 
 #endif /* ORCHESTRA_ABI_H */

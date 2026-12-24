@@ -1939,6 +1939,27 @@ static bool test_consensus_blending(void) {
     return true;
 }
 
+static bool test_bridge_evaluation_ties(void) {
+    double table[QTABLE_SIZE] = {0};
+    uint64_t rng = 42;
+    signal_payload_t frame = { .cpu_now = 0.20, .decision_cpu = 0.25 };
+    unsigned mask = 0;
+    for (int i = 0; i < 128; i++) {
+        action_t a = bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_NORMAL, &rng);
+        mask |= 1u << a;
+        CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_RECOVERY, &rng) == ACT_RUN);
+    }
+    CHECK(mask == ((1u << ACT_RUN) | (1u << ACT_SLEEP) | (1u << ACT_THROTTLE)));
+    frame.cpu_now = 0.6;
+    mask = 0;
+    for (int i = 0; i < 64; i++)
+        mask |= 1u << bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_RECOVERY, &rng);
+    CHECK(mask == ((1u << ACT_RUN) | (1u << ACT_YIELD)));
+    table[qindex(0, ACT_MIGRATE)] = 1.0;
+    CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_DISABLED, &rng) == ACT_MIGRATE);
+    return true;
+}
+
 static bool test_bridge_ipc_deadline_and_stop(void) {
     int channels[2];
     CHECK(pipe2(channels, O_NONBLOCK | O_CLOEXEC) == 0);
@@ -2007,6 +2028,7 @@ int main(void) {
         {"policy_atomic_save_uses_private_temp", test_policy_atomic_save_uses_private_temp},
         {"consensus_blending_and_timeout", test_consensus_blending},
         {"one_action_per_decision", test_one_action_per_decision},
+        {"bridge_evaluation_ties", test_bridge_evaluation_ties},
         {"bridge_ipc_deadline_and_stop", test_bridge_ipc_deadline_and_stop}
     };
     const size_t test_count = sizeof(tests) / sizeof(tests[0]);

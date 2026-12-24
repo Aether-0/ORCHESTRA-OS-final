@@ -9,8 +9,6 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
     struct bridge_telemetry *global = global_tel();
     uint32_t scanned = 0;
 
-    if (global)
-        tel_inc(&global->deferred_timer_tick_count);
     bpf_rcu_read_lock();
     bpf_for_each(scx_dsq, p, BRIDGE_DEFERRED_DSQ, 0) {
         struct orchestra_task_identity id = task_identity(p);
@@ -184,6 +182,10 @@ static ORCHESTRA_NOINLINE void orchestra_drain_deferred(uint64_t now)
     bpf_rcu_read_unlock();
 }
 
+/* A task arriving just after an empty sample waits at most one idle
+ * interval for its next inspection, plus kernel scheduling latency. */
+#define ORCH_DEFER_IDLE_NS UINT64_C(1000000)
+
 static int deferred_timerfn(void *map, int *key, struct bpf_timer *timer)
 {
     uint64_t now = bpf_ktime_get_ns();
@@ -192,8 +194,15 @@ static int deferred_timerfn(void *map, int *key, struct bpf_timer *timer)
     /* The outer control loop is periodic even if global RUN stays busy.
      * Separate calls bound stack depth without bypassing feedback gates. */
     orchestra_coord_finalize_global_live(now);
-    orchestra_drain_deferred(now);
-    if (bpf_timer_start(timer, BRIDGE_DEFER_TICK_NS, 0) != 0)
+    struct bridge_telemetry *global = global_tel();
+    if (global)
+        tel_inc(&global->deferred_timer_tick_count);
+    /* A negative depth is inconclusive. Keep scanning at the busy rate. */
+    int pending = scx_bpf_dsq_nr_queued(BRIDGE_DEFERRED_DSQ);
+    if (pending != 0)
+        orchestra_drain_deferred(now);
+    uint64_t interval = pending == 0 ? ORCH_DEFER_IDLE_NS : BRIDGE_DEFER_TICK_NS;
+    if (bpf_timer_start(timer, interval, 0) != 0)
         scx_bpf_error("ORCHESTRA deferred timer re-arm failed");
     return 0;
 }

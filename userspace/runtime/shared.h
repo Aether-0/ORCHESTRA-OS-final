@@ -4,6 +4,12 @@
 
 #include "types.h"
 
+/* These words only notify. Consumers must recheck the authoritative
+ * sequence and its verified payload even after a successful wake. */
+void signal_runtime_event(_Atomic uint32_t *word);
+void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
+                        uint64_t deadline_ns);
+
 void record_worker_decision(worker_state_t *ws, action_t action, int state,
                             bool fallback_active,
                             fallback_reason_t fallback_reason,

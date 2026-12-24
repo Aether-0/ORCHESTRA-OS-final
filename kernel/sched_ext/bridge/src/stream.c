@@ -108,6 +108,7 @@ static void report_ticket(const struct map_set *maps,
 int stream_command(void)
 {
     struct stream_cursor cursor = {0};
+    struct stream_binding bindings[STREAM_WORKER_LIMIT] = {0};
     struct stream_ticket tickets[STREAM_WORKER_LIMIT] = {0};
     struct map_set observation_maps;
     const char *audit = getenv("ORCHESTRA_OBSERVE");
@@ -177,15 +178,16 @@ int stream_command(void)
                     }
                 }
                 opts.cursor = &cursor;
-                if (observer_open) {
-                    unsigned i;
-                    for (i = 0; i < STREAM_WORKER_LIMIT; i++)
-                        if (!tickets[i].generation || tickets[i].identity.tid == request.target_tid)
-                            break;
-                    if (i == STREAM_WORKER_LIMIT) {
-                        result = EXIT_TASK;
+                unsigned i;
+                for (i = 0; i < STREAM_WORKER_LIMIT; i++)
+                    if (!bindings[i].identity.tid || bindings[i].identity.tid == request.target_tid)
                         break;
-                    }
+                if (i == STREAM_WORKER_LIMIT) {
+                    result = EXIT_TASK;
+                    break;
+                }
+                opts.binding = &bindings[i];
+                if (observer_open) {
                     report_ticket(&observation_maps, &cursor, &tickets[i], 0);
                     tickets[i].generation = 0;
                     opts.ticket = &tickets[i];
@@ -245,6 +247,13 @@ int stream_command(void)
             result = EXIT_PUB_FAIL;
             break;
         }
+        /* A pipelined session must never commit a queued successor after
+         * a failed record. Elapsed SLEEP has a verified replacement RUN. */
+        if ((request.stream_flags & BRIDGE_STREAM_F_SESSION) &&
+            response.status != EXIT_OK && response.status != BRIDGE_STREAM_SLEEP_ELAPSED) {
+            result = EXIT_PUB_FAIL;
+            break;
+        }
     }
     if (observer_open) {
         uint64_t drain_start = 0;
@@ -254,6 +263,9 @@ int stream_command(void)
             report_ticket(&observation_maps, &cursor, &tickets[i], drain_start);
         map_set_close(&observation_maps);
     }
+    for (unsigned i = 0; i < STREAM_WORKER_LIMIT; i++)
+        if (bindings[i].identity.tid && bindings[i].pidfd >= 0)
+            close(bindings[i].pidfd);
     if (stream_fd >= 0)
         close(stream_fd);
     return result != EXIT_OK ? result : (read_status == 0 ? EXIT_OK : EXIT_PUB_FAIL);

@@ -73,7 +73,8 @@ static bool bpf_cpumask_test_cpu(u32 n, const struct cpumask *mask)
 #define scx_bpf_select_cpu_dfl(p, prev, flags, idle) ((void)(p), (void)(flags), (void)(idle), (prev))
 #define bpf_timer_init(timer, map, clock_id) ((void)(timer), 0)
 #define bpf_timer_set_callback(timer, cb) ((void)(cb), 0)
-#define bpf_timer_start(timer, deadline, flags) ((void)(timer), ++timers, 0)
+static u64 next_timer_ns;
+#define bpf_timer_start(timer, deadline, flags) ((void)(timer), next_timer_ns = (deadline), ++timers, 0)
 static int scx_bpf_create_dsq(u64 id, int node)
 {
     assert(id > SCX_DSQ_LOCAL_ON && node == -1);
@@ -125,6 +126,14 @@ static bool scx_bpf_dsq_move_vtime(struct bpf_iter_scx_dsq *it, struct task_stru
     p->scx.dsq_vtime = it->key;
     return true;
 }
-static int scx_bpf_dsq_nr_queued(u64 id) { assert(ORCHESTRA_FAIR ? id > 1024 : id == SCX_DSQ_GLOBAL); return depth; }
+static int deferred_error;
+#define scx_bpf_dsq_nr_queued(id) mock_depth((id), BRIDGE_DEFERRED_DSQ)
+static int mock_depth(u64 id, u64 deferred_dsq)
+{
+    if (id == deferred_dsq)
+        return deferred_error ? -1 : !!deferred;
+    assert(ORCHESTRA_FAIR ? id > 1024 : id == SCX_DSQ_GLOBAL);
+    return depth;
+}
 static bool scx_bpf_dsq_move_to_local(u64 id) { assert(!held); pulled = id; return true; }
 #endif

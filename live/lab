@@ -115,10 +115,14 @@ pair() {
     done
 }
 stream() {
-    local frames proof ok
-    run_paper "$1" --mode orchestra --kernel-bridge /bin/orchestra_bridge || return 1
+    local frames proof ok failed=0
+    run_paper "$1" --mode orchestra --kernel-bridge /bin/orchestra_bridge || failed=1
+    # Preserve an invalid trial even if every observed callback looks good.
+    # An incomplete CSV with some tickets is still useful for diagnosis.
+    [ -s "$1.csv" ] && [ -s "$1.log" ] || return 1
     timeout -k 1 5 orchestra_bridge --status >"$1.status" 2>"$1.err" || return 1
     frames=$(awk 'END{print NR-1}' "$1.csv")
+    [ "$frames" -gt 0 ] || return 1
     proof=$(awk -v trial="$1" -v frames="$frames" -f /bin/proof.awk "$1.status" "$1.log" "$1.csv")
     ok=$?
     note "$proof"
@@ -128,12 +132,15 @@ stream() {
     elif [ "$ok" = 3 ]; then
         note "  Some migration hints missed the target CPU. See counts above."
         warning=1
+    elif [ "$ok" = 4 ]; then
+        note "  Unstable or expired publication. Check timing and repeat."
+        warning=1
     elif [ "$ok" != 0 ]; then
         note "  Incomplete kernel evidence or an execution error."
         return 1
     fi
     note "  This checks execution. Policy can change the requested action."
-    return 0
+    return "$failed"
 }
 kernel_trial() {
     local ok dir mode name answer before expect warning=0
@@ -190,7 +197,7 @@ fw=BIOS
 mark "START $fw $(uname -r) file-check=OK"
 while :; do
     printf '\033[2J\033[H'
-    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 03'
+    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 04'
     echo '  ------------------------------------------------------------------'
     echo "  Linux $(uname -r)     $fw     sched_ext $(state)"
     echo "  Offline   |   RAM only   |   No installer   |   US keyboard"

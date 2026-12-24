@@ -2,6 +2,7 @@
 #include "../../kernel/sched_ext/bridge/orchestra_bridge.c"
 
 #include <assert.h>
+#include <sys/wait.h>
 
 static void test_checked_parsing(void)
 {
@@ -415,8 +416,57 @@ static void test_final_observation(void)
     assert(!await_execution(10, 11, &ticket, &t));
 }
 
+static void test_thread_lifetime(void)
+{
+    assert(!thread_handle_live(-1));
+    int ends[2];
+    assert(pipe(ends) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        char b;
+        close(ends[1]);
+        if (read(ends[0], &b, 1) != 0) _exit(1);
+        _exit(0);
+    }
+    close(ends[0]);
+    int fd = open_thread_handle((uint32_t)child);
+    if (fd >= 0)
+        assert(thread_handle_live(fd));
+    close(ends[1]);
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    if (fd >= 0) {
+        assert(!thread_handle_live(fd));
+        close(fd);
+    }
+}
+
+static void test_signal_context_transition(void)
+{
+    struct stream_cursor cursor = {0};
+    struct options opts = { .controller_state = ORCHESTRA_CTRL_DEGRADED,
+        .policy_mode = ORCHESTRA_POLICY_EVALUATE, .policy_generation = 42 };
+    struct bridge_control control = { .controller_state = ORCHESTRA_CTRL_NORMAL };
+    struct bridge_signal_frame frame = {0};
+    bind_signal_context(&opts, &control, &frame);
+    assert(frame.controller_state == ORCHESTRA_CTRL_NORMAL && !frame.policy_generation);
+    opts.cursor = &cursor;
+    bind_signal_context(&opts, &control, &frame);
+    assert(same_policy_context(&control, &frame));
+    assert(frame.controller_state == ORCHESTRA_CTRL_DEGRADED &&
+           frame.policy_mode == ORCHESTRA_POLICY_EVALUATE && frame.policy_generation == 42);
+    control.controller_state = ORCHESTRA_CTRL_NORMAL;
+    assert(!same_policy_context(&control, &frame));
+    control.controller_state = frame.controller_state;
+    control.policy_generation++;
+    assert(!same_policy_context(&control, &frame));
+}
+
 int main(void)
 {
+    test_signal_context_transition();
+    test_thread_lifetime();
     test_final_observation();
     test_stream_resume();
     test_elapsed_stream_sleep();

@@ -241,7 +241,17 @@ static void check_actions(void)
     run_for(100000);
     online.bits = 3;
     debt = s->vtime;
+    u64 ticks = orch_telemetry.value->deferred_timer_tick_count;
+    deferred_timerfn(NULL, NULL, NULL);
+    assert(next_timer_ns == ORCH_DEFER_IDLE_NS);
+    assert(orch_telemetry.value->deferred_timer_tick_count == ticks + 1);
+    deferred_error = 1;
+    deferred_timerfn(NULL, NULL, NULL);
+    assert(next_timer_ns == BRIDGE_DEFER_TICK_NS);
+    deferred_error = 0;
     issue(ORCHESTRA_ACTION_SLEEP, 3000000);
+    deferred_timerfn(NULL, NULL, NULL);
+    assert(next_timer_ns == BRIDGE_DEFER_TICK_NS);
     assert(deferred && last_dsq == BRIDGE_DEFERRED_DSQ);
     orchestra_drain_deferred(now_ns + 1000);
     assert(deferred && !rcu && !stats->releases);
@@ -301,9 +311,38 @@ static void check_actions(void)
 }
 #endif
 
+static void check_sleep_deadline(void)
+{
+    struct decision_snapshot_v8 d = {0};
+    d.source = ORCHESTRA_DECISION_SOURCE_BRIDGE;
+    d.directive.action = ORCHESTRA_ACTION_SLEEP;
+    d.directive.controller_state = ORCHESTRA_CTRL_NORMAL;
+    d.capability_flags = BRIDGE_KERNEL_REQUIRED_CAPS;
+    d.action_capability_mask = BRIDGE_KERNEL_REQUIRED_CAPS;
+    d.directive.not_before_ns = now_ns + 1000000;
+    orchestra_controller_gate(&d);
+    assert(d.directive.action == ORCHESTRA_ACTION_SLEEP);
+    assert(d.directive.not_before_ns == now_ns + 1000000);
+    d.directive.not_before_ns = now_ns + 35000000;
+    orchestra_controller_gate(&d);
+    assert(d.directive.not_before_ns == now_ns + 20000000);
+    d.directive.not_before_ns = now_ns;
+    orchestra_controller_gate(&d);
+    assert(d.directive.not_before_ns == now_ns);
+    orchestra_validate_action(&proc, &d);
+    assert(d.directive.action == ORCHESTRA_ACTION_RUN);
+    assert(d.fallback_reason == BRIDGE_FALLBACK_BAD_PARAMETERS);
+    d.source = ORCHESTRA_DECISION_SOURCE_POLICY;
+    d.directive.action = ORCHESTRA_ACTION_SLEEP;
+    d.directive.not_before_ns = 0;
+    orchestra_controller_gate(&d);
+    assert(d.directive.not_before_ns == now_ns + 20000000);
+}
+
 int main(void)
 {
     init();
+    check_sleep_deadline();
     ordinary();
 #if ORCHESTRA_FAIR == 2
     check_actions();

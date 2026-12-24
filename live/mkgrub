@@ -3,7 +3,7 @@ set -euo pipefail
 . ./env
 mkdir -p iso/boot/grub
 cp "$K/vmlinuz" iso/boot/vmlinuz
-echo "ORCHESTRA RC3, Linux 7.3.4" >iso/boot/orchestra-rc3.id
+echo "ORCHESTRA RC4, Linux 7.3.4" >iso/boot/orchestra-rc4.id
 D=$R/tools/usr/lib/grub
 mods=(iso9660 part_gpt part_msdos fat normal linux configfile search search_fs_file test echo reboot)
 grub-mkimage -O i386-pc -d "$D/i386-pc" -p /boot/grub -c early.cfg -o out/core.img biosdisk "${mods[@]}"

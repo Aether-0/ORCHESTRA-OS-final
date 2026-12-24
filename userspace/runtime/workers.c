@@ -53,6 +53,36 @@ static action_t greedy_action(const double qtable[QTABLE_SIZE], int state, uint6
     return (action_t)candidates[(int)(rng_uniform(rng) * n) % n];
 }
 
+/* A zero row carries no learned preference. In kernel evaluation only,
+ * break that tie using the publisher state and initial controller thresholds.
+ * The kernel still applies its current (possibly newer) view on enqueue. */
+static action_t bridge_evaluation_action(const double qtable[QTABLE_SIZE],
+                                          int state, const signal_payload_t *frame,
+                                          int controller, uint64_t *rng) {
+    for (int i = 0; i < ACTION_COUNT; i++)
+        if (qtable[qindex(state, i)] != 0.0) return greedy_action(qtable, state, rng);
+
+    action_t candidates[ACTION_COUNT] = { ACT_RUN };
+    int n = 1;
+    if (controller == CONTROL_STATE_NORMAL) {
+        candidates[n++] = ACT_SLEEP;
+        if (llround(frame->decision_cpu * 1000.0) >= ORCHESTRA_DEFAULT_MIGRATION_PERMILLE) {
+            cpu_set_t allowed;
+            CPU_ZERO(&allowed);
+            if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0 && CPU_COUNT(&allowed) > 1)
+                candidates[n++] = ACT_MIGRATE;
+        }
+    }
+    if (controller == CONTROL_STATE_NORMAL || controller == CONTROL_STATE_DEGRADED ||
+        controller == CONTROL_STATE_SATURATED)
+        candidates[n++] = ACT_THROTTLE;
+    if ((controller == CONTROL_STATE_NORMAL || controller == CONTROL_STATE_DEGRADED ||
+         controller == CONTROL_STATE_RECOVERY) &&
+        llround(frame->cpu_now * 1000.0) >= ORCHESTRA_DEFAULT_YIELD_PERMILLE)
+        candidates[n++] = ACT_YIELD;
+    return candidates[(int)(rng_uniform(rng) * n) % n];
+}
+
 static action_t epsilon_greedy(const double qtable[QTABLE_SIZE], int state,
                                double epsilon, uint64_t *rng) {
     if (rng_uniform(rng) < epsilon) return (action_t)((int)(rng_uniform(rng) * ACTION_COUNT) % ACTION_COUNT);
@@ -117,10 +147,12 @@ static bool action_due(const worker_snapshot_t *snapshot, bool kernel) {
 }
 
 static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates,
-                                 worker_state_t *ws,
+                                 worker_block_t *workers,
                                  int worker_index,
                                  const uint8_t master[MASTER_KEY_SIZE],
                                  run_mode_t mode, uint64_t base_seed) {
+    worker_state_t *ws = &workers->worker[worker_index];
+    const bool kernel = atomic_load_explicit(&bus->kernel_bridge_enabled, memory_order_acquire);
     if (mprotect(bus, sizeof(*bus), PROT_READ) != 0) {
         fprintf(stderr, "worker %d: mprotect signal bus failed: %s\n", worker_index, strerror(errno));
         _exit(2);
@@ -145,6 +177,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
     atomic_store(&ws->alive, 1);
 
     while (!atomic_load(&bus->stop)) {
+        uint32_t seen_frame = atomic_load_explicit(&bus->frame_event, memory_order_acquire);
         /* The invalid-frame diagnostics may inspect the rejected snapshot. */
         signal_payload_t frame = {0};
         frame_read_result_t frame_result = read_verified_frame_with_diagnostics(
@@ -192,6 +225,9 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                 if (allow_explore) {
                     proposed = epsilon_greedy(ws->qtable, current_state,
                                               epsilon_for_sequence(frame.sequence), &rng);
+                } else if (kernel && atomic_load(&bus->policy_mode) == POLICY_MODE_EVALUATE) {
+                    proposed = bridge_evaluation_action(ws->qtable, current_state, &frame,
+                                                       atomic_load(&bus->controller_state), &rng);
                 } else {
                     proposed = greedy_action(ws->qtable, current_state, &rng);
                 }
@@ -204,6 +240,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                                    FALLBACK_REASON_NONE,
                                    frame.sequence);
 
+            if (kernel) signal_runtime_event(&workers->progress_event);
             last_state = current_state;
             last_action = proposed;
             have_transition = true;
@@ -213,6 +250,16 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                 last_rejected_sequence = frame.sequence;
             }
             sleep_ms(2);
+        } else if (frame_result == FRAME_NO_NEW && kernel) {
+            /* A parked bridge worker should not repeatedly enqueue itself
+             * during the next map update. Keep the expiry check live. */
+            uint64_t until = monotonic_ns() + UINT64_C(100000000);
+            if (have_last_good && !atomic_load(&ws->fallback_active))
+                until = last_good.monotonic_ns + last_good.max_age_ns;
+            if (!atomic_load(&bus->stop))
+                wait_runtime_event(&bus->frame_event, seen_frame, until);
+            if (atomic_load_explicit(&bus->frame_event, memory_order_acquire) != seen_frame)
+                continue;
         } else {
             sleep_ms(2);
         }
@@ -240,21 +287,21 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
         }
 
         worker_snapshot_t action_snapshot;
-        bool kernel = atomic_load_explicit(&bus->kernel_bridge_enabled, memory_order_acquire);
         if (read_worker_snapshot(ws, &action_snapshot) && action_due(&action_snapshot, kernel)) {
             action_observation_t observation;
             if (kernel) {
                 uint64_t wait_ns = frame_result == FRAME_VALID ? frame.max_age_ns
                     : (have_last_good ? last_good.max_age_ns
                                       : UINT64_C(100000000));
-                uint64_t deadline = monotonic_ns() + wait_ns;
-                while (atomic_load_explicit(&ws->kernel_publish_sequence,
-                                            memory_order_acquire)
-                           < action_snapshot.accepted_sequence
-                       && monotonic_ns() < deadline
-                       && !atomic_load_explicit(&bus->stop,
-                                                memory_order_relaxed))
-                    sleep_ms(1);
+                uint64_t deadline = last_good.monotonic_ns + wait_ns;
+                while (monotonic_ns() < deadline && !atomic_load(&bus->stop)) {
+                    uint32_t seen = atomic_load_explicit(&workers->reply_event,
+                                                          memory_order_acquire);
+                    if (atomic_load_explicit(&ws->kernel_publish_sequence,
+                                             memory_order_acquire) >=
+                        action_snapshot.accepted_sequence) break;
+                    wait_runtime_event(&workers->reply_event, seen, deadline);
+                }
                 bool accepted = atomic_load_explicit(
                     &ws->kernel_publish_sequence, memory_order_acquire)
                     == action_snapshot.accepted_sequence
@@ -283,6 +330,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
             }
             record_worker_action_observation(ws, &observation,
                                              action_snapshot.accepted_sequence);
+            signal_runtime_event(&workers->progress_event);
             if (observation.fatal_process_state) {
                 /* The worker's signal bus is read-only. Only the parent
                  * can stop its siblings or decide to persist a policy. */
@@ -312,7 +360,7 @@ int spawn_worker(signal_bus_t *bus, signal_reader_gates_t *gates,
         if (index < workers->rt_exempt_count
             && realtime_bypass_loop(bus, &workers->worker[index], index))
             _exit(0);
-        adaptive_worker_loop(bus, gates, &workers->worker[index], index, master, mode,
+        adaptive_worker_loop(bus, gates, workers, index, master, mode,
                              base_seed);
     }
     *pid_out = pid;
@@ -377,6 +425,7 @@ bool stop_and_reap_workers(signal_bus_t *bus,
                            pid_t pids[MAX_WORKERS], int count) {
     bool failed = !workers_still_running(pids, count);
     atomic_store(&bus->stop, 1);
+    signal_runtime_event(&bus->frame_event);
     for (int i = 0; i < count; ++i) {
         if (pids[i] > 0 && kill(pids[i], SIGTERM) != 0 && errno != ESRCH)
             perror("kill(SIGTERM)");

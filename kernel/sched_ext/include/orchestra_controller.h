@@ -45,9 +45,9 @@ static __always_inline void orchestra_controller_reset_bank(
     orchestra_controller_set_actuator(&bank->actuators[
         ORCH_ACTUATOR_CONSENSUS_BLEND], 0, 1000, 500, 50);
     orchestra_controller_set_actuator(&bank->actuators[
-        ORCH_ACTUATOR_MIGRATION_THRESHOLD], 0, 1000, 500, 50);
+        ORCH_ACTUATOR_MIGRATION_THRESHOLD], 0, 1000, ORCHESTRA_DEFAULT_MIGRATION_PERMILLE, 50);
     orchestra_controller_set_actuator(&bank->actuators[
-        ORCH_ACTUATOR_YIELD_THRESHOLD], 0, 1000, 600, 50);
+        ORCH_ACTUATOR_YIELD_THRESHOLD], 0, 1000, ORCHESTRA_DEFAULT_YIELD_PERMILLE, 50);
     orchestra_controller_set_actuator(&bank->actuators[
         ORCH_ACTUATOR_THROTTLE_DURATION], UINT64_C(100000),
         UINT64_C(1000000000), UINT64_C(10000000), UINT64_C(1000000));
@@ -594,8 +594,6 @@ static __always_inline int orchestra_controller_publish_staging(
         return 0;
     }
 
-    orchestra_controller_copy_bank(&controller->previous_good,
-                                   &controller->active);
     orchestra_controller_copy_bank(&controller->staging,
                                    &controller->active);
     controller->staging.state = state;
@@ -605,7 +603,6 @@ static __always_inline int orchestra_controller_publish_staging(
     controller->staging.persistence = persistence;
     controller->staging.last_window_generation = window_generation;
     controller->staging.last_q_permille = q;
-    controller->staging.generation = next_generation;
 
     if (actuator_index < ORCH_ACTUATOR_COUNT) {
         struct orchestra_actuator_v10 *actuator =
@@ -629,9 +626,15 @@ static __always_inline int orchestra_controller_publish_staging(
         controller->active_deficit_class == deficit_class &&
         controller->active_severity == severity &&
         controller->active_persistence == persistence) {
+        /* No commit. Keep the rollback bank intact and the scratch
+         * generation paired with the active bank copied above. */
+        controller->staging_generation = controller->staging.generation;
         controller->no_op_count++;
         return 0;
     }
+    orchestra_controller_copy_bank(&controller->previous_good,
+                                   &controller->active);
+    controller->staging.generation = next_generation;
     orchestra_controller_copy_bank(&controller->active,
                                    &controller->staging);
     controller->active_state = state;

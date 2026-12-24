@@ -15,7 +15,7 @@ awk = sys.argv[1:] or ["awk"]
 total = 0
 
 
-def run(script, texts, want, *, reason=None, **vars_):
+def run(script, texts, want, *, reason=None, contains=(), **vars_):
     global total
     with TemporaryDirectory() as d:
         cmd = [*awk]
@@ -30,6 +30,8 @@ def run(script, texts, want, *, reason=None, **vars_):
         total += 1
         assert not result.stderr and result.returncode == want, (
             total, result.returncode, result.stdout, result.stderr, want)
+        for part in contains:
+            assert part in result.stdout, result.stdout
         if reason:
             assert "Check failed - " + reason in result.stdout, result.stdout
 
@@ -70,12 +72,23 @@ for changes in (dict(n=0), dict(n=1), dict(n=26), dict(n=32),
 run("validate.awk", [trace().replace(",4,4,0,", ",0,0,0,")], 1, mode="orchestra", kernel=1)
 status = ("abi=2 epoch=4081 generation=120\n"
           "signal sequence=30 epoch=4081\n"
+          "controller_v10 state=NORMAL generation=5\n"
           "telemetry accepted=120 dispatched=120 running=120 deferred_release_fail=0 "
           "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 stale_lease=0\n")
 obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in range(120))
 throttled = trace().replace(",4,0,0,0,0,4,", ",0,0,0,4,0,4,")
 hinted = throttled.replace(",0,0,0,4,0,4,", ",0,0,1,3,0,4,", 1)
-run("proof.awk", [status, obs, throttled], 0, frames=30)
+run("proof.awk", [status, obs, throttled], 0, frames=30,
+    contains=("THROTTLE 120/120", "unstable 0   expired 0"))
+for broken_controller in ("DISABLED", "INVALID"):
+    run("proof.awk", [status.replace("state=NORMAL", "state=" + broken_controller), obs, throttled],
+        1, frames=30, reason="inactive or invalid controller")
+run("proof.awk", [status.replace("controller_v10", "absent"), obs, throttled], 1,
+    frames=30, reason="incomplete trial totals")
+for code, label, rc in [(11, "unstable 1", 4), (4, "expired 1", 4), (17, "override 1", 0)]:
+    sample = obs.replace(" 8 8 8 8 0 0 0 3", f" 8 8 8 8 1 0 {code} 3", 1)
+    run("proof.awk", [status, sample, throttled], rc, frames=30,
+        contains=(label, "THROTTLE 120/120"))
 run("proof.awk", [status, obs], 1, frames=30, reason="incomplete trial totals")
 run("proof.awk", [status.replace("bad_cpu=0", "bad_cpu=2"), obs, throttled],
     1, frames=30, reason="telemetry bad_cpu=2")
