@@ -50,6 +50,31 @@ static uint32_t prune_expired_directives(int directive_fd, uint64_t epoch,
     return removed;
 }
 
+static bool same_policy_context(const struct bridge_control *control,
+                                const struct bridge_signal_frame *frame)
+{
+    return control->controller_state == frame->controller_state &&
+           control->policy_mode == frame->policy_mode &&
+           control->policy_generation == frame->policy_generation;
+}
+
+static void bind_signal_context(const struct options *opts,
+                                struct bridge_control *control,
+                                struct bridge_signal_frame *frame)
+{
+    /* A session carries the next controller state on the first record.
+     * Install it while publication is invalidated, before the new frame
+     * becomes visible. Standalone publishers keep the current context. */
+    if (opts->cursor) {
+        control->controller_state = opts->controller_state;
+        control->policy_mode = opts->policy_mode;
+        control->policy_generation = opts->policy_generation;
+    }
+    frame->controller_state = control->controller_state;
+    frame->policy_mode = control->policy_mode;
+    frame->policy_generation = control->policy_generation;
+}
+
 int publish_directive(const struct options *opts,
                       uint64_t *published_generation)
 {
@@ -95,7 +120,11 @@ int publish_directive(const struct options *opts,
             control.last_generation != opts->cursor->generation ||
             bpf_lookup_raw(maps.fd[MAP_SIGNAL], &zero, &signal, BPF_F_LOCK) != 0 ||
             signal.scheduler_epoch != control.scheduler_epoch ||
-            signal.sequence != opts->cursor->sequence) {
+            signal.sequence != opts->cursor->sequence ||
+            !same_policy_context(&control, &signal) ||
+            signal.controller_state != opts->controller_state ||
+            signal.policy_mode != opts->policy_mode ||
+            signal.policy_generation != opts->policy_generation) {
             fprintf(stderr, "publisher changed during stream\n");
             result = EXIT_PUB_FAIL;
             goto out;
@@ -420,9 +449,7 @@ int publish_signal(const struct options *opts)
     frame.s3_permille = opts->signal_s3_permille;
     frame.s4_permille = opts->signal_s4_permille;
     frame.q_permille = opts->signal_q_permille;
-    frame.controller_state = control.controller_state;
-    frame.policy_mode = control.policy_mode;
-    frame.policy_generation = control.policy_generation;
+    bind_signal_context(opts, &control, &frame);
 
     /* Refresh the common lease so a signal-only publication can feed a
      * directive that already exists.  Roll it back if frame publication fails. */
@@ -450,6 +477,7 @@ int publish_signal(const struct options *opts)
         !signal_equal(&frame, &verify) ||
         !read_control(maps.fd[MAP_CONTROL], &rollback_control) ||
         !valid_control(&rollback_control) ||
+        !same_policy_context(&rollback_control, &frame) ||
         rollback_control.scheduler_epoch != control.scheduler_epoch ||
         rollback_control.publisher_heartbeat_ns != now ||
         rollback_control.publisher_lease_ns != opts->lease_ns) {
@@ -465,6 +493,7 @@ int publish_signal(const struct options *opts)
         !read_control(maps.fd[MAP_CONTROL], &rollback_control) ||
         !valid_control(&rollback_control) ||
         rollback_control.publication_status != BRIDGE_PUB_OK ||
+        !same_policy_context(&rollback_control, &frame) ||
         rollback_control.scheduler_epoch != control.scheduler_epoch ||
         rollback_control.publisher_heartbeat_ns != now ||
         rollback_control.publisher_lease_ns != opts->lease_ns) {

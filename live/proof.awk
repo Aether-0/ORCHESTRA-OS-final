@@ -34,6 +34,13 @@ FILENAME==ARGV[1] {
         sequence=required("sequence")
         if (("e" field["epoch"])!=("e" epoch)) reject("signal epoch changed")
         delete field
+    } else if ($1=="controller_v10") {
+        ++controllers
+        read_fields()
+        controller=field["state"]
+        if (controller !~ /^(NORMAL|DEGRADED|SATURATED|ROLLBACK|RECOVERY)$/ ||
+            !required("generation")) reject("inactive or invalid controller")
+        delete field
     } else if ($1=="telemetry") {
         ++totals
         read_fields()
@@ -110,13 +117,14 @@ END {
         if (coverage[tid]>0) ++active
     }
     printf "  Signal %d   generation %d   workers %d/4   kernel ran %d/%d\n",sequence,generation,active,executed,frames*4
+    printf "  Controller %s\n",controller
     if (hint_misses) printf "  Migration hint missed in %d generations   effective %d/%d\n",hint_misses,effective,frames*4
     printf "  Request matched %d/%d   bridge changed %d\n",matched,frames*4,changed
     printf "  Fallback seen %d   last reason was controller override %d\n",fallback,overrides
     printf "  Last reason unstable %d   expired %d   other %d\n",unstable,expired,fallback-overrides-unstable-expired
     printf "  Matched RUN %d/%d  SLEEP %d/%d  MIGRATE %d/%d  THROTTLE %d/%d  YIELD %d/%d\n",exact[0],requested[0],exact[1],requested[1],exact[2],requested[2],exact[3],requested[3],exact[4],requested[4]
     printf "  Observed RUN %d  SLEEP %d  MIGRATE %d  THROTTLE %d  YIELD %d",action[0],action[1],action[2],action[3],action[4]
-    if (csvrows!=frames || abi!=1 || signals!=1 || totals!=1 || frames<27 || frames>31 ||
+    if (csvrows!=frames || abi!=1 || signals!=1 || controllers!=1 || totals!=1 || frames<27 || frames>31 ||
         workers!=4 || active!=4 || sequence!=frames || generation!=frames*4 ||
         records!=generation || executed!=records) reject("incomplete trial totals")
     if (!matched) reject("no requests matched")

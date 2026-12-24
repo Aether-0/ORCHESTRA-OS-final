@@ -57,6 +57,11 @@ migration and yield thresholds into account. The live controller can
 still override this choice. Interpret the per-action denominators when
 comparing builds because the request distribution has changed.
 
+Each new signal carries the policy and controller context for its own
+frame. A change within a frame aborts the stream. An unchanged controller
+update preserves the previous good bank and both generation counters.
+A missing, disabled or invalid native controller fails the execution check.
+
 An empty deferred queue is checked again after 1 ms. Pending or unknown
 depth uses the 250 microsecond interval. The first arrival after an idle
 sample may wait for the next check plus kernel latency. A bridge SLEEP

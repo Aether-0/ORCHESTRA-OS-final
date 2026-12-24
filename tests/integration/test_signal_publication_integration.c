@@ -364,7 +364,15 @@ static void integration_process_reader(
             && last_sequence == (uint64_t)INTEGRATION_PROCESS_PUBLICATION_COUNT) {
             break;
         }
-        if ((attempt & 31u) == 0u) (void)sched_yield();
+        /* Empty spins can consume the entire attempt budget while the
+         * publisher is descheduled. Back off only on an unchanged frame.
+         * Keep the attempt bound and the final sequence assertion. */
+        if (outcome == FRAME_NO_NEW && (attempt & 127u) == 127u) {
+            const struct timespec idle = { .tv_nsec = 50000 };
+            (void)nanosleep(&idle, NULL);
+        } else if ((attempt & 31u) == 0u) {
+            (void)sched_yield();
+        }
     }
     report.final_sequence = last_sequence;
     if (report.status == INTEGRATION_PROCESS_READER_OK

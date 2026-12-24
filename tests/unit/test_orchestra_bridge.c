@@ -442,8 +442,30 @@ static void test_thread_lifetime(void)
     }
 }
 
+static void test_signal_context_transition(void)
+{
+    struct stream_cursor cursor = {0};
+    struct options opts = { .controller_state = ORCHESTRA_CTRL_DEGRADED,
+        .policy_mode = ORCHESTRA_POLICY_EVALUATE, .policy_generation = 42 };
+    struct bridge_control control = { .controller_state = ORCHESTRA_CTRL_NORMAL };
+    struct bridge_signal_frame frame = {0};
+    bind_signal_context(&opts, &control, &frame);
+    assert(frame.controller_state == ORCHESTRA_CTRL_NORMAL && !frame.policy_generation);
+    opts.cursor = &cursor;
+    bind_signal_context(&opts, &control, &frame);
+    assert(same_policy_context(&control, &frame));
+    assert(frame.controller_state == ORCHESTRA_CTRL_DEGRADED &&
+           frame.policy_mode == ORCHESTRA_POLICY_EVALUATE && frame.policy_generation == 42);
+    control.controller_state = ORCHESTRA_CTRL_NORMAL;
+    assert(!same_policy_context(&control, &frame));
+    control.controller_state = frame.controller_state;
+    control.policy_generation++;
+    assert(!same_policy_context(&control, &frame));
+}
+
 int main(void)
 {
+    test_signal_context_transition();
     test_thread_lifetime();
     test_final_observation();
     test_stream_resume();

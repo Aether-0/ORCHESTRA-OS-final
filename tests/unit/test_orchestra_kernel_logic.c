@@ -133,8 +133,30 @@ static void test_controller_actuation_and_rollback(void)
     assert(mock_controller.active_generation == generation);
 }
 
+static void test_unchanged_staging(void)
+{
+    reset();
+    struct orchestra_controller_state_v10 *c = &mock_controller;
+    assert(orchestra_controller_publish_staging(c, ORCHESTRA_CTRL_DEGRADED,
+            0, 0, 0, 0, 1, 900, clock_ns, ORCH_DEFICIT_NONE, 0));
+    assert(orchestra_controller_valid(c));
+    assert(c->active_generation == 2 && c->previous_good_generation == 1);
+    for (uint64_t i = 2; i <= 100; i++) {
+        assert(!orchestra_controller_publish_staging(c, ORCHESTRA_CTRL_DEGRADED,
+                0, 0, 0, 0, i, 900, clock_ns + i, ORCH_DEFICIT_NONE, 0));
+        assert(orchestra_controller_valid(c));
+        assert(c->active_generation == 2 && c->previous_good.generation == 1);
+        assert(c->previous_good.state == ORCHESTRA_CTRL_NORMAL);
+    }
+    assert(orchestra_controller_publish_staging(c, ORCHESTRA_CTRL_NORMAL,
+            0, 0, 0, 0, 101, 900, clock_ns + 101, ORCH_DEFICIT_NONE, 0));
+    assert(orchestra_controller_valid(c));
+    assert(c->active_generation == 3 && c->previous_good_generation == 2);
+}
+
 int main(void)
 {
+    test_unchanged_staging();
     uint64_t counters[ORCHESTRA_ACTION_COUNT + 1] = {0};
     for (uint32_t i = 0; i < ORCHESTRA_ACTION_COUNT; ++i)
         orchestra_count_action(counters, i);
