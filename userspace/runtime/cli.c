@@ -27,6 +27,7 @@ static void usage(const char *prog) {
         "  --policy-mode MODE   train|adapt|evaluate (default train)\n"
         "  --policy-in PATH     load policy file\n"
         "  --policy-out PATH    save policy file at exit\n"
+        "  --prepare-bridge     verify kernel worker identities before the first tick\n"
         "  --kernel-bridge PATH publish decisions through bridge --stream; disables userspace action emulation\n"
         "  --help\n",
         prog, DEFAULT_WORKERS, DEFAULT_RT_EXEMPT, DEFAULT_DURATION_SEC,
@@ -100,11 +101,14 @@ int main(int argc, char **argv) {
             opts.policy_out_path = argv[++i];
         } else if (!strcmp(argv[i], "--kernel-bridge") && i + 1 < argc) {
             opts.kernel_bridge_path = argv[++i];
+        } else if (!strcmp(argv[i], "--prepare-bridge")) {
+            opts.prepare_bridge = true;
         } else if (!strcmp(argv[i], "--help")) { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
     }
 
-    if (opts.worker_count < 4 || opts.worker_count > MAX_WORKERS ||
+    if ((opts.prepare_bridge && !opts.kernel_bridge_path) ||
+        opts.worker_count < 4 || opts.worker_count > MAX_WORKERS ||
         opts.rt_exempt < 0 || opts.rt_exempt >= opts.worker_count ||
         opts.duration_sec < 0 || opts.interval_ms < 50 || opts.interval_ms > 2000 ||
         opts.calibration_sec < 1 || opts.tamper_every < 0) {

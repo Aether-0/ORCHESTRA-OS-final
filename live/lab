@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-export ORCHESTRA_OBSERVE=1
+export ORCHESTRA_OBSERVE=1 ORCHESTRA_TIMING=1
+umask 077
 enable_seq() { cat /sys/kernel/sched_ext/enable_seq 2>/dev/null; }
 attached() {
     [ "$(state)" = enabled ] && [ "$(ops)" = orchestra_scx_v8 ] &&
@@ -28,12 +29,46 @@ preflight() {
     echo "Available RAM   $(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo) MiB"
     echo "sched_ext       $(state)    owner $(ops)"
     echo "Boot file check OK"
+    mark "Hardware $fw cpus=$(cat /sys/devices/system/cpu/online) RAM_KiB=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
     echo "Input devices"
     grep '^N: Name=' /proc/bus/input/devices |cut -c4-70|head -5
     if ready; then note "PASS preflight   scheduler available, no existing ORCHESTRA pins"
     else note "FAIL preflight   check kernel state, BTF and bpffs"; fi
     echo "Mounted devices"
     awk '/^\/dev\// {print $1,$2;n++} END {if(!n)print "  None"}' /proc/mounts
+}
+timing() {
+    awk -v tag="$1" '
+        BEGIN {split("seq wake_us publish_us decide_us bridge_us collect_us finish_us", key)}
+        $1=="TIMING" {
+            n++
+            total=0
+            if (NF!=8) bad=1
+            for(i=1;i<=7;i++) {
+                if (split($(i+1),v,"=")!=2 || v[1]!=key[i] || v[2]!~/^[0-9]+$/) bad=1
+                if (i==1) {if (v[2]+0!=n) bad=1; continue}
+                total+=v[2]+0
+                if(v[2]+0>peak[i]) peak[i]=v[2]+0
+            }
+            if (total>100000) late++
+            if (total>worst) worst=total
+        }
+        END {
+            if (!n || bad) {print tag "   timing unavailable or invalid"; exit 1}
+            printf "%-10s %2d frames   peak %d us   over 100 ms %d\n", tag,n,worst,late
+            printf "  wake %d   publish %d   decide %d\n",peak[2],peak[3],peak[4]
+            printf "  bridge %d   collect %d   finish %d\n",peak[5],peak[6],peak[7]
+            if (late || n!=30) exit 2
+        }' "$1.log"
+}
+timing_report() {
+    local tag
+    echo "Latest samples per test. Stage maxima in microseconds."
+    echo "The peak is the longest single tick, measured from scheduled wake."
+    for tag in reference orchestra adaptive original; do
+        [ ! -e "$tag.log" ] || timing "$tag"
+    done
+    mark "TIMING REPORT"
 }
 run_paper() {
     local ok tag stats elapsed mode kernel start end
@@ -54,7 +89,7 @@ run_paper() {
         # Stop any remaining members of this isolated workload session.
         kill -KILL -- "-$job" 2>/dev/null || :
 
-        tail -3 "$tag.log" |cut -c1-74
+        grep -v '^TIMING ' "$tag.log" |tail -3 |cut -c1-74
         return 1
     fi
     if grep -qiE 'stream failed|cannot start kernel|reverting workers|cannot serialize' "$tag.log"; then
@@ -66,6 +101,14 @@ run_paper() {
     if ! awk -v start="$start" -v end="$end" 'BEGIN{exit !(start>0 && end-start>=3.8 && end-start<12)}'; then
         note "  Unexpected trial duration. No credit for partial data."
         return 1
+    fi
+    local report rc
+    report=$(timing "$tag")
+    rc=$?
+    mark "Timing $report"
+    if [ "$rc" != 0 ]; then
+        warning=1
+        note "  WARN timing outside target or incomplete. See T for details."
     fi
     elapsed=$(grep -c '^Bridge SLEEP elapsed' "$tag.log")
     if [ "$elapsed" -gt 0 ]; then
@@ -116,7 +159,7 @@ pair() {
 }
 stream() {
     local frames proof ok failed=0
-    run_paper "$1" --mode orchestra --kernel-bridge /bin/orchestra_bridge || failed=1
+    run_paper "$1" --mode orchestra --prepare-bridge --kernel-bridge /bin/orchestra_bridge || failed=1
     # Preserve an invalid trial even if every observed callback looks good.
     # An incomplete CSV with some tickets is still useful for diagnosis.
     [ -s "$1.csv" ] && [ -s "$1.log" ] || return 1
@@ -134,6 +177,12 @@ stream() {
         warning=1
     elif [ "$ok" = 4 ]; then
         note "  Unstable or expired publication. Check timing and repeat."
+        warning=1
+    elif [ "$ok" = 5 ]; then
+        note "  Controller changed state or rolled back. Inspect diagnostics."
+        warning=1
+    elif [ "$ok" = 6 ]; then
+        note "  Some requested actions did not match. Inspect diagnostics."
         warning=1
     elif [ "$ok" != 0 ]; then
         note "  Incomplete kernel evidence or an execution error."
@@ -164,24 +213,39 @@ kernel_trial() {
     case "$before" in ""|*[!0-9]*) note "BLOCKED enable_seq unavailable"; return ;; esac
     expect=$((before + 1))
     note "Verifying and attaching $name. Allow up to 90 seconds."
+    local channel child tries
+    channel="/run/results/$name.$$.fifo"
+    mkfifo "$channel" || { note "FAIL $name   cannot create control pipe"; return; }
+    timeout -k 3 150 "$dir/orchestra_loader" --trial "$dir/orchestra_sched.bpf.o" \
+        <"$channel" >"$name.loader" 2>&1 &
+    child=$!
+    exec 7>"$channel"
+    rm -f "$channel"
     ok=1
-    if timeout -k 3 90 "$dir/orchestra_loader" --load "$dir/orchestra_sched.bpf.o" \
-          >"$name.loader" 2>&1 && attached "$expect"; then
+    tries=0
+    while ! grep -q '^TRIAL READY$' "$name.loader"; do
+        kill -0 "$child" 2>/dev/null || { ok=0; break; }
+        tries=$((tries + 1))
+        if [ "$tries" -ge 90 ]; then ok=0; break; fi
+        sleep 1
+    done
+    if [ "$ok" = 1 ] && attached "$expect"; then
         note "  Attached orchestra_scx_v8"
+        # Only the console should keep the trial alive, never its workloads.
         if [ "$mode" = 1 ]; then
             note "ORCHESTRA fair     CPU time of the same two tasks"
-            pair fair || ok=0
+            pair fair 7>&- || ok=0
         else
-            stream "$name" || ok=0
+            stream "$name" 7>&- || ok=0
         fi
         attached "$expect" || ok=0
     else
         ok=0
-        tail -3 "$name.loader" |cut -c1-74
     fi
-    if [ -e /sys/fs/bpf/orchestra ]; then
-        timeout -k 2 8 "$dir/orchestra_loader" --unload >>"$name.loader" 2>&1 || ok=0
-    fi
+    exec 7>&-
+    wait "$child" || ok=0
+    grep -q '^TRIAL DETACHED$' "$name.loader" || ok=0
+    if [ "$ok" != 1 ]; then tail -3 "$name.loader" |cut -c1-74; fi
     if ! ready; then
         note "STOP cleanup incomplete   state=$(state)   reboot before testing again"
     elif [ "$ok" = 1 ] && [ "$warning" = 1 ]; then
@@ -197,7 +261,7 @@ fw=BIOS
 mark "START $fw $(uname -r) file-check=OK"
 while :; do
     printf '\033[2J\033[H'
-    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 04'
+    echo '  ORCHESTRA-OS     /     LIVE TEST                             RC 06'
     echo '  ------------------------------------------------------------------'
     echo "  Linux $(uname -r)     $fw     sched_ext $(state)"
     echo "  Offline   |   RAM only   |   No installer   |   US keyboard"
@@ -205,10 +269,11 @@ while :; do
     echo '  1    System and keyboard checks'
     echo '  2    Userspace comparison        baseline and orchestra'
     echo '  3    Fair scheduling             Linux vs ORCHESTRA, nice +5 and +19'
-    echo '  4    Adaptive scheduling         v2 kernel and live signal stream'
-    echo '  5    Original scheduling         v1 kernel and live signal stream'
+    echo '  4    Adaptive scheduling         experimental kernel stream'
+    echo '  5    Original scheduling         experimental kernel stream'
     echo
     echo '  L    Recent results              photograph before powering off'
+    echo '  T    Timing                     latest per-stage peaks in microseconds'
     echo '  D    Diagnostics                 kernel and loader messages'
     echo '  R    Reboot                      Q    Power off'
     echo
@@ -231,6 +296,7 @@ while :; do
       l|L) if [ -s summary.log ]; then
                grep -E '^(PASS|FAIL|WARN|BLOCKED|STOP|Cancelled)' summary.log |tail -14
            else echo "No results yet."; fi ;;
+      t|T) timing_report ;;
       d|D) dmesg |grep -iE 'sched_ext|orchestra|warning:|BUG:|oops|usb.*(fail|error)' |tail -6 |cut -c1-76
            for log in *.loader *.log; do
               case "$log" in summary.log) continue ;; esac

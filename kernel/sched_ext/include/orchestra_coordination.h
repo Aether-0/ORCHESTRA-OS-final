@@ -364,7 +364,7 @@ static __always_inline uint64_t orchestra_coord_window_duration_ns(void)
     bpf_spin_lock(&controller->lock);
     if (controller->update_period_ns >= UINT64_C(1000000) &&
         controller->update_period_ns <= UINT64_C(1000000000))
-        duration = controller->update_period_ns / 10;
+        duration = controller->update_period_ns;
     bpf_spin_unlock(&controller->lock);
     if (duration < UINT64_C(1000000))
         duration = UINT64_C(1000000);
@@ -486,10 +486,19 @@ static __always_inline void orchestra_coord_finalize_locked(
     struct orchestra_coordination_metrics_v10 *metrics)
 {
     uint32_t stability_penalty;
-    state->s1_permille = orchestra_coord_signal_score(
-        state->signal_freshness_sum, state->prediction_confidence_sum,
-        state->prediction_error_sum, state->generation_continuity_sum,
-        state->prediction_observations);
+    /* Every observation contributes freshness and continuity. Only a
+     * forecast used in a decision contributes accuracy and confidence.
+     * Retain the original four-factor arithmetic on forecast-only windows. */
+    if (state->prediction_valid_count == state->prediction_observations)
+        state->s1_permille = orchestra_coord_signal_score(
+            state->signal_freshness_sum, state->prediction_confidence_sum,
+            state->prediction_error_sum, state->generation_continuity_sum,
+            state->prediction_observations);
+    else
+        state->s1_permille = orchestra_coord_average_sum(
+            state->signal_freshness_sum + state->generation_continuity_sum +
+            state->prediction_confidence_sum + state->prediction_error_sum,
+            2 * (state->prediction_observations + state->prediction_valid_count));
     state->s2_permille = orchestra_coord_ratio(
         state->policy_compliance_count, state->executed_observations);
     stability_penalty = orchestra_coord_ratio(
@@ -644,7 +653,7 @@ static ORCHESTRA_COORD_NOINLINE void orchestra_coord_begin_window(
 
 static __always_inline void orchestra_coord_record_signal_one(
     struct orchestra_coordination_state_v10 *state, int valid, int stale,
-    uint32_t confidence, uint32_t observed, uint32_t predicted,
+    uint32_t confidence, uint32_t observed, uint32_t predicted, int prediction_used,
     uint64_t published_ns, uint64_t expires_ns, uint64_t sequence)
 {
     uint64_t previous_sequence;
@@ -664,8 +673,8 @@ static __always_inline void orchestra_coord_record_signal_one(
     }
     if (expires_ns > published_ns) {
         uint64_t duration = expires_ns - published_ns;
-        uint64_t remaining = expires_ns > bpf_ktime_get_ns() ?
-            expires_ns - bpf_ktime_get_ns() : 0;
+        uint64_t sampled_ns = bpf_ktime_get_ns();
+        uint64_t remaining = expires_ns > sampled_ns ? expires_ns - sampled_ns : 0;
 
         freshness = orchestra_coord_ratio(remaining, duration);
     }
@@ -681,13 +690,15 @@ static __always_inline void orchestra_coord_record_signal_one(
         continuity = 0;
         __sync_fetch_and_add(&state->signal_generation_break_count, 1);
     }
-    __sync_fetch_and_add(&state->prediction_valid_count, 1);
     __sync_fetch_and_add(&state->signal_freshness_sum, freshness);
+    __sync_fetch_and_add(&state->generation_continuity_sum, continuity);
+    if (!prediction_used)
+        return;
+    __sync_fetch_and_add(&state->prediction_valid_count, 1);
     __sync_fetch_and_add(&state->prediction_confidence_sum,
                          confidence > ORCHESTRA_V10_FIXED_POINT_SCALE ?
                              ORCHESTRA_V10_FIXED_POINT_SCALE : confidence);
     __sync_fetch_and_add(&state->prediction_error_sum, error);
-    __sync_fetch_and_add(&state->generation_continuity_sum, continuity);
 }
 
 static __always_inline void orchestra_coord_record_signal(
@@ -714,15 +725,14 @@ static __always_inline void orchestra_coord_record_signal(
                                            ORCHESTRA_COORD_GLOBAL_DOMAIN_SLOT,
                                            generation, start_ns, duration_ns);
     orchestra_coord_record_signal_one(cpu_state, valid, stale, confidence,
-                                      observed, predicted, published_ns,
+                                      observed, predicted, prediction_used, published_ns,
                                       expires_ns, sequence);
     orchestra_coord_record_signal_one(numa_state, valid, stale, confidence,
-                                      observed, predicted, published_ns,
+                                      observed, predicted, prediction_used, published_ns,
                                       expires_ns, sequence);
     orchestra_coord_record_signal_one(global_state, valid, stale, confidence,
-                                      observed, predicted, published_ns,
+                                      observed, predicted, prediction_used, published_ns,
                                       expires_ns, sequence);
-    (void)prediction_used;
 }
 
 static __always_inline void orchestra_coord_mark_mass_switch(
@@ -991,8 +1001,13 @@ void orchestra_coord_finalize_global_live(
     state->deficit_persistence = metrics.deficit_persistence;
     state->flags |= ORCHESTRA_COORD_F_FINALIZED;
     state->finalized_ns = now;
+    /* Report partial windows but only tune against measured denominators.
+     * Invalid signals still count as zero-quality observations. */
+    int measured = state->prediction_observations && metrics.eligible_observations &&
+                   metrics.executed_observations;
     bpf_spin_unlock(&state->lock);
-    orchestra_controller_update_from_coord(now, &metrics);
+    if (measured)
+        orchestra_controller_update_from_coord(now, &metrics);
 }
 
 #endif

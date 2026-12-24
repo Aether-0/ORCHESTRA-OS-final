@@ -38,8 +38,8 @@ struct orchestra_userspace_map_lock { uint32_t opaque; };
 #define ORCHESTRA_CONTROLLER_TELEMETRY_VERSION   10u
 
 #define ORCHESTRA_V10_FIXED_POINT_SCALE          1000u
-#define ORCHESTRA_COORD_DEFAULT_WINDOW_NS        UINT64_C(10000000)
 #define ORCHESTRA_CONTROLLER_DEFAULT_PERIOD_NS   UINT64_C(100000000)
+#define ORCHESTRA_COORD_DEFAULT_WINDOW_NS        ORCHESTRA_CONTROLLER_DEFAULT_PERIOD_NS
 #define ORCHESTRA_CONTROLLER_MIN_HOLD_NS         UINT64_C(30000000)
 #define ORCHESTRA_CONTROLLER_COOLDOWN_NS         UINT64_C(200000000)
 #define ORCHESTRA_CONTROLLER_EVALUATION_NS       UINT64_C(200000000)
@@ -158,7 +158,7 @@ struct orchestra_coordination_state_v10 {
     uint64_t eligible_observations;
     uint64_t executed_observations;
     uint64_t prediction_observations;
-    uint64_t prediction_valid_count;
+    uint64_t prediction_valid_count; /* Valid samples actually using the forecast. */
     uint64_t prediction_stale_count;
     uint64_t prediction_invalid_count;
     uint64_t signal_freshness_sum;

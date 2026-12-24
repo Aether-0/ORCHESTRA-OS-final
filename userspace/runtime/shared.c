@@ -25,6 +25,28 @@ void signal_runtime_event(_Atomic uint32_t *word) {
     (void)syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 }
 
+/* A small group publishes two waves of progress per tick. A separate
+ * wake for every member repeatedly preempts the rest of the group. The
+ * acquire/release increments order all preceding publications before the
+ * final scan. Sequence reads are wake hints only. The parent verifies
+ * every complete snapshot and retains its absolute timeout. */
+void signal_bridge_progress(worker_block_t *workers, uint64_t sequence, bool completed) {
+    if (!sequence || workers->worker_count > 8 || workers->rt_exempt_count) {
+        signal_runtime_event(&workers->progress_event);
+        return;
+    }
+    atomic_fetch_add_explicit(&workers->progress_event, 1u, memory_order_acq_rel);
+    for (int i = 0; i < workers->worker_count; ++i) {
+        worker_state_t *w = &workers->worker[i];
+        if (!atomic_load_explicit(&w->alive, memory_order_acquire)) break;
+        uint64_t observed = completed
+            ? atomic_load_explicit(&w->action_sequence, memory_order_acquire)
+            : atomic_load_explicit(&w->accepted_sequence, memory_order_acquire);
+        if (observed < sequence) return;
+    }
+    (void)syscall(SYS_futex, &workers->progress_event, FUTEX_WAKE, 1, NULL, NULL, 0);
+}
+
 void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
                         uint64_t deadline_ns) {
     uint64_t now = monotonic_ns();
@@ -33,12 +55,20 @@ void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
      * invalid here because the mappings span several processes. */
     uint64_t remaining = deadline_ns - now;
     if (remaining > UINT64_C(100000000)) remaining = UINT64_C(100000000);
-    struct timespec pause = { .tv_nsec = (long)remaining };
-    if (syscall(SYS_futex, word, FUTEX_WAIT, seen, &pause, NULL, 0) == -1 &&
+    /* Preemption before the syscall must not start a fresh relative wait.
+     * WAIT_BITSET defaults to CLOCK_MONOTONIC. */
+    uint64_t wake_ns = now + remaining;
+    struct timespec until = {
+        .tv_sec = (time_t)(wake_ns / UINT64_C(1000000000)),
+        .tv_nsec = (long)(wake_ns % UINT64_C(1000000000))
+    };
+    if (syscall(SYS_futex, word, FUTEX_WAIT_BITSET, seen, &until, NULL,
+                FUTEX_BITSET_MATCH_ANY) == -1 &&
         errno != EAGAIN && errno != EINTR && errno != ETIMEDOUT) {
         /* Restricted environments may lack futex. Retain bounded polling. */
-        if (pause.tv_nsec > 500000) pause.tv_nsec = 500000;
-        (void)nanosleep(&pause, NULL);
+        now = monotonic_ns();
+        if (now < wake_ns)
+            sleep_until_ns(now + (wake_ns - now > 500000 ? 500000 : wake_ns - now));
     }
 }
 

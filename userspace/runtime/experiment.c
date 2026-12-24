@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <inttypes.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -39,6 +41,14 @@ int run_experiment(const run_options_t *opts) {
     const char *kernel_bridge_path = opts->kernel_bridge_path;
 
     policy_session_t policy = { .load_status = POLICY_LOAD_SKIP };
+    /* Optional diagnostic. Defer all formatting and I/O until workers
+     * have stopped. Retain the most recent 64 completed samples. */
+    struct sample_timing {
+        uint64_t seq, wake, publish, decide, bridge, collect, finish;
+    } timing[64];
+    unsigned kept = 0, head = 0;
+    const char *trace = getenv("ORCHESTRA_TIMING");
+    const bool profile = trace && strcmp(trace, "1") == 0;
     int status = 1;
     pid_t pids[MAX_WORKERS] = {0};
     int spawned_workers = 0;
@@ -140,6 +150,11 @@ int run_experiment(const run_options_t *opts) {
         }
     }
 
+    /* Prepare identities without publishing or discarding any decisions. */
+    if (opts->prepare_bridge &&
+        !kernel_bridge_prepare(&kernel_session, workers, pids))
+        goto cleanup;
+
     int admitted_rt_exempt = actual_rt_exempt_count(workers);
     fprintf(stderr, "workers=%d eligible=%d rt-exempt-requested=%d rt-exempt-admitted=%d mode=%s tick=%dms tamper-every=%d seed=%llu signal-schema=%u state-schema=%u policy-mode=%s\n",
             worker_count, worker_count - admitted_rt_exempt, rt_exempt,
@@ -170,9 +185,6 @@ int run_experiment(const run_options_t *opts) {
     machine.requested.jitter_sigma = jitter_floor;
 
     uint64_t interval_ns = (uint64_t)(unsigned int)interval_ms * 1000000ull;
-    uint64_t start_ns = monotonic_ns();
-    uint64_t next_publish_ns = start_ns + interval_ns;
-
     signal_payload_t frame = {
         .magic = SIGNAL_MAGIC,
         .schema_version = SIGNAL_SCHEMA_VERSION,
@@ -201,8 +213,13 @@ int run_experiment(const run_options_t *opts) {
         goto cleanup;
     }
 
+    uint64_t start_ns = monotonic_ns();
+    uint64_t next_publish_ns = start_ns + interval_ns;
+
     while (!stop_requested() && !atomic_load(&bus->stop)) {
+        uint64_t scheduled = next_publish_ns;
         sleep_until_ns(next_publish_ns);
+        uint64_t woke = profile ? monotonic_ns() : 0;
         if (stop_requested() || atomic_load(&bus->stop)) break;
         if (!workers_still_running(pids, spawned_workers)) goto cleanup;
         if (!read_cpu_sample(&cur_cpu_sample)) {
@@ -272,13 +289,17 @@ int run_experiment(const run_options_t *opts) {
             continue;
         }
         tick = candidate_sequence;
+        uint64_t published_ns = monotonic_ns();
         signal_runtime_event(&bus->frame_event);
 
         /* The nominal timer can already be in the past when the frame
          * is published. Give both backends time relative to this frame.
          * Preserve the absolute cadence below so late ticks are counted. */
-        uint64_t half_tick = applied.monotonic_ns + interval_ns / 2u;
-        uint64_t sample_deadline = applied.monotonic_ns + interval_ns * 9u / 10u;
+        uint64_t expiry_ns = applied.monotonic_ns + applied.max_age_ns;
+        uint64_t half_tick = published_ns + interval_ns / 2u;
+        uint64_t sample_deadline = published_ns + interval_ns * 9u / 10u;
+        if (half_tick > expiry_ns) half_tick = expiry_ns;
+        if (sample_deadline > expiry_ns) sample_deadline = expiry_ns;
         if (kernel_session.active) {
             /* A worker can only acknowledge after bridge publication. */
             wait_for_worker_decisions(workers, applied.sequence, half_tick);
@@ -293,6 +314,7 @@ int run_experiment(const run_options_t *opts) {
                                                   metric_forecast_error, interval_ms,
                                                   &burst_tracker);
 
+        uint64_t decided = profile ? monotonic_ns() : 0;
         /* Publish the measured fixed-point signal before its per-task
          * directives.  The first stream record carries the signal; all
          * following records require that same current frame, so BPF ownership
@@ -305,13 +327,20 @@ int run_experiment(const run_options_t *opts) {
             fprintf(stderr, "Kernel bridge stream failed, stopping kernel trial\n");
             goto cleanup;
         }
+        uint64_t replied = profile ? monotonic_ns() : 0;
         if (kernel_session.active) {
             /* The first snapshot feeds the controller. Give workers time
              * to acknowledge the reply before collecting this CSV row. */
+            /* Collect late acknowledgments within the original freshness
+             * bound. The absolute clock below still accounts for lateness. */
+            uint64_t reply_deadline = monotonic_ns() + interval_ns / 2u;
+            if (reply_deadline > sample_deadline)
+                sample_deadline = reply_deadline < expiry_ns ? reply_deadline : expiry_ns;
             wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
             metrics = compute_metrics(workers, &applied, metric_forecast_error,
                                       interval_ms, &burst_tracker);
         }
+        uint64_t collected = profile ? monotonic_ns() : 0;
         bool complete_accepted_sample = metrics.current_directive_valid &&
             coordination_sample_complete(workers, &metrics);
 
@@ -363,6 +392,15 @@ int run_experiment(const run_options_t *opts) {
         }
 
         now = monotonic_ns();
+        if (profile) {
+            timing[head] = (struct sample_timing){
+                tick, woke > scheduled ? woke - scheduled : 0,
+                published_ns - woke, decided - published_ns, replied - decided,
+                collected - replied, now - collected
+            };
+            head = (head + 1u) % 64u;
+            if (kept < 64u) kept++;
+        }
         if (duration_sec > 0
             && now - start_ns >= (uint64_t)(unsigned int)duration_sec * 1000000000ull)
             break;
@@ -376,6 +414,13 @@ cleanup:
         status = 1;
     if (spawned_workers && !stop_and_reap_workers(bus, pids, spawned_workers))
         status = 1;
+    for (unsigned i = 0; i < kept; ++i) {
+        const struct sample_timing *s = &timing[(head + 64u - kept + i) % 64u];
+        fprintf(stderr, "TIMING seq=%" PRIu64 " wake_us=%" PRIu64 " publish_us=%" PRIu64
+                " decide_us=%" PRIu64 " bridge_us=%" PRIu64 " collect_us=%" PRIu64
+                " finish_us=%" PRIu64 "\n", s->seq, s->wake / 1000u, s->publish / 1000u,
+                s->decide / 1000u, s->bridge / 1000u, s->collect / 1000u, s->finish / 1000u);
+    }
     if (status == 0) {
         print_signal_publication_diagnostics(bus, workers);
         if (policy_out_path) {

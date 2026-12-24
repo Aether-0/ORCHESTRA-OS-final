@@ -33,6 +33,15 @@ int main(void)
         .signal_state_schema_version = 2
     };
     struct bridge_stream_response response;
+    /* Synchronize with the legacy stream before starting a deadline.
+     * The zero sequence must be rejected without publishing anything.
+     * This also separates executable startup from the elapsed-SLEEP case. */
+    assert(write(tx[1], &r, sizeof(r)) == sizeof(r));
+    assert(read(rx[0], &response, sizeof(response)) == sizeof(response));
+    assert(response.magic == r.magic && response.abi_version == r.abi_version);
+    assert(response.value_size == sizeof(response) && response.sequence == 0);
+    assert(response.status == 1 && !response.generation);
+    puts("PASS invalid startup record rejected without publication");
     struct timespec now;
     for (unsigned i = 1; i <= 3; ++i) {
         assert(!clock_gettime(CLOCK_MONOTONIC, &now));
@@ -44,7 +53,8 @@ int main(void)
         assert(write(tx[1], &r, sizeof(r)) == sizeof(r));
         assert(read(rx[0], &response, sizeof(response)) == sizeof(response));
         printf("record %u status %d generation %llu\n", i,response.status,(unsigned long long)response.generation);
-        assert(response.sequence == i);
+        assert(response.magic == r.magic && response.abi_version == r.abi_version);
+        assert(response.value_size == sizeof(response) && response.sequence == i);
         if (i == 1) assert(response.status == BRIDGE_STREAM_SLEEP_ELAPSED && response.generation == 1);
         if (i == 2) assert(response.status == 7 && !response.generation);
         if (i == 3) assert(!response.status && response.generation == 2);

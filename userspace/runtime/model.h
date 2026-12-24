@@ -453,6 +453,7 @@ typedef struct {
     const char *policy_in_path;
     const char *policy_out_path;
     const char *kernel_bridge_path;
+    bool prepare_bridge;
 } run_options_t;
 
 #endif

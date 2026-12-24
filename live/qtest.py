@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import subprocess as sp,sys,pathlib,time,os,shutil
 P=pathlib.Path
-image=P('out/ORCHESTRA-OS-RC4-amd64.iso')
+image=P('out/ORCHESTRA-OS-RC6-amd64.iso')
 fw=sys.argv[1]
 mode=sys.argv[2]
 actions=sys.argv[3] if len(sys.argv)>3 else '1'
@@ -39,7 +39,7 @@ def expect(token,sec=90):
             print(raw[start:pos+len(token)].strip()[-370:],flush=True)
             start=pos+len(token)
             return raw
-        if q.poll()!=None: break
+        if q.poll()!=None: raise RuntimeError(f'QEMU exited {q.returncode} before {token}: {raw[-340:]}')
         time.sleep(.25)
     if q.poll()==None: snap('timeout')
     raise Exception('missing '+token+' output='+raw[-340:])
@@ -48,7 +48,7 @@ start=0
 try:
     time.sleep(8)
     snap('boot')
-    expect('ORCH READY disabled',60)
+    expect('ORCH READY disabled',120)
     time.sleep(.3)
     snap('menu')
     for act in actions:
@@ -56,7 +56,7 @@ try:
         if act in '345':
             expect('ORCH CONFIRM')
             typekeys('yes')
-        expect('ORCH DONE state=disabled',155)
+        expect('ORCH DONE state=disabled',180)
         time.sleep(.3)
         snap(act)
         typekeys('')
@@ -66,6 +66,7 @@ try:
     assert q.wait(timeout=10)==0
     log=serial.read_text(errors='replace')
     assert ('ORCH START '+fw.upper()) in log
+    assert log.count('ORCH TIMING REPORT') == actions.lower().count('t')
     for act in dict.fromkeys(actions):
         if act in '12345':
             label=['preflight','userspace','fair','adaptive','original'][int(act)-1]

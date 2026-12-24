@@ -12,27 +12,52 @@
 #include <unistd.h>
 #include <time.h>
 
+#include <sys/stat.h>
+#include "tasks.h"
 #include "stream.h"
 #include "publication.h"
 #include "validation.h"
 
-/* 1=record, 0=clean EOF before a record, -1=error/truncated record. */
-static int read_full_record(int fd, void *buffer, size_t size)
-{
-    uint8_t *cursor = buffer;
-    size_t offset = 0;
+/* The prepared client sends up to eight requests in a single write.
+ * Only group complete records already in hand. A short write, a split
+ * request or a synchronous single-record caller must never wait for
+ * another request to obtain its reply. */
+enum { STREAM_BURST = 8 };
+struct stream_input {
+    unsigned char bytes[STREAM_BURST * sizeof(struct bridge_stream_request)];
+    size_t offset, used;
+};
 
-    while (offset < size) {
-        ssize_t count = read(fd, cursor + offset, size - offset);
-        if (count < 0 && errno == EINTR)
-            continue;
-        if (count == 0)
-            return offset == 0 ? 0 : -1;
-        if (count < 0)
-            return -1;
-        offset += (size_t)count;
+static int read_request(int fd, struct stream_input *in,
+                        struct bridge_stream_request *request, bool prepared)
+{
+    size_t size = sizeof(*request);
+    if (in->used - in->offset < size) {
+        in->used -= in->offset;
+        if (in->used)
+            memmove(in->bytes, in->bytes + in->offset, in->used);
+        in->offset = 0;
+        size_t limit = prepared ? sizeof(in->bytes) : size;
+        while (in->used < size) {
+            ssize_t n = read(fd, in->bytes + in->used, limit - in->used);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                return !n && !in->used ? 0 : -1;
+            in->used += (size_t)n;
+        }
     }
+    memcpy(request, in->bytes + in->offset, size);
+    in->offset += size;
     return 1;
+}
+
+/* Once a stream is claimed, a malformed request cannot opt back out
+ * of fail-stop handling by omitting the session flag. */
+static bool stream_must_stop(int stream_fd, uint32_t flags, int status)
+{
+    return (stream_fd >= 0 || (flags & BRIDGE_STREAM_F_SESSION)) &&
+           status != EXIT_OK && status != BRIDGE_STREAM_SLEEP_ELAPSED;
 }
 
 static bool write_full(int fd, const void *buffer, size_t size)
@@ -105,12 +130,49 @@ static void report_ticket(const struct map_set *maps,
             ticket->published, !!(t.observed & BRIDGE_OBS_HINT_MISS));
 }
 
+/* Only a TID and transport sequence can accompany a preflight record. */
+static bool valid_prepare(const struct bridge_stream_request *r)
+{
+    struct bridge_stream_request expected = {
+        .magic = BRIDGE_STREAM_MAGIC, .abi_version = ORCHESTRA_ABI_VERSION,
+        .value_size = sizeof(expected), .sequence = r->sequence,
+        .stream_flags = BRIDGE_STREAM_F_SESSION | BRIDGE_STREAM_F_PREPARE,
+        .target_tid = r->target_tid
+    };
+    return r->sequence && r->target_tid && !memcmp(&expected, r, sizeof(expected));
+}
+
+struct pin_snapshot {
+    dev_t dev[MAP_SIGNAL + 1];
+    ino_t ino[MAP_SIGNAL + 1];
+};
+
+/* Reuse the checked descriptors only while their original pins survive. */
+static bool check_pins(struct pin_snapshot *pins, bool capture)
+{
+    for (int i = MAP_CONTROL; i <= MAP_SIGNAL; i++) {
+        struct stat st;
+        if (lstat(map_specs[i].path, &st) || !S_ISREG(st.st_mode))
+            return false;
+        if (capture) {
+            pins->dev[i] = st.st_dev;
+            pins->ino[i] = st.st_ino;
+        } else if (pins->dev[i] != st.st_dev || pins->ino[i] != st.st_ino)
+            return false;
+    }
+    return true;
+}
+
 int stream_command(void)
 {
     struct stream_cursor cursor = {0};
     struct stream_binding bindings[STREAM_WORKER_LIMIT] = {0};
     struct stream_ticket tickets[STREAM_WORKER_LIMIT] = {0};
     struct map_set observation_maps;
+    struct pin_snapshot pins = {0};
+    struct scheduler_files owner = { .state = -1, .ops = -1 };
+    bool prepared = false;
+    uint64_t prepared_epoch = 0;
     const char *audit = getenv("ORCHESTRA_OBSERVE");
     bool observe = audit && strcmp(audit, "1") == 0;
     bool observer_open = false;
@@ -120,8 +182,11 @@ int stream_command(void)
     int read_status;
     uint64_t last_sequence = 0;
 
-    while ((read_status = read_full_record(STDIN_FILENO, &request,
-                                           sizeof(request))) == 1) {
+    struct stream_input in = {0};
+    struct bridge_stream_response replies[STREAM_BURST];
+    size_t pending = 0;
+
+    while ((read_status = read_request(STDIN_FILENO, &in, &request, prepared)) == 1) {
         struct bridge_stream_response response = {
             .magic = BRIDGE_STREAM_MAGIC,
             .abi_version = ORCHESTRA_ABI_VERSION,
@@ -142,7 +207,10 @@ int stream_command(void)
         opts.lease_ns = DEFAULT_LEASE_NS;
         opts.controller_state = ORCHESTRA_CTRL_NORMAL;
         opts.policy_mode = ORCHESTRA_POLICY_EVALUATE;
-        if (request.magic != BRIDGE_STREAM_MAGIC ||
+        bool prepare = (request.stream_flags & BRIDGE_STREAM_F_PREPARE) != 0;
+        if (prepare ? (!valid_prepare(&request) || cursor.epoch ||
+                       request.sequence <= last_sequence) :
+            (request.magic != BRIDGE_STREAM_MAGIC ||
             request.abi_version != ORCHESTRA_ABI_VERSION ||
             request.value_size != sizeof(request) ||
             request.sequence == 0 || request.sequence <= last_sequence ||
@@ -158,24 +226,40 @@ int stream_command(void)
             request.expiry_duration_ns == 0 ||
             request.expiry_duration_ns > BRIDGE_EXPIRY_MAX_NS ||
             ((request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) != 0 &&
-             !stream_signal_fields_valid(&request))) {
+             !stream_signal_fields_valid(&request)))) {
             response.status = EXIT_ARGS;
         } else {
             if (request.stream_flags & BRIDGE_STREAM_F_SESSION) {
                 if (stream_fd < 0) {
-                    if (!(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) ||
+                    if ((!prepare && !(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL)) ||
                         (stream_fd = acquire_stream_lock()) < 0) {
                         fprintf(stderr, "cannot claim exclusive signal stream\n");
                         result = EXIT_PERM;
                         break;
                     }
-                    if (observe) {
-                        observer_open = open_runtime_maps(&observation_maps, true);
+                    prepared = prepare;
+                    if (prepared && !scheduler_files_open(&owner)) {
+                        result = EXIT_NO_SCHED;
+                        break;
+                    }
+                    if (observe || prepared) {
+                        observer_open = (!prepared || check_pins(&pins, true)) &&
+                            open_runtime_maps(&observation_maps, true);
                         if (!observer_open) {
                             result = EXIT_MAP_MISSING;
                             break;
                         }
                     }
+                }
+                if (prepared) {
+                    if (!check_pins(&pins, false)) {
+                        fprintf(stderr, "bridge map pins changed during session\n");
+                        result = EXIT_MAP_MISSING;
+                        break;
+                    }
+                    opts.session_owner = &owner;
+                    opts.session_maps = &observation_maps;
+                    opts.session_epoch = prepared_epoch;
                 }
                 opts.cursor = &cursor;
                 unsigned i;
@@ -187,7 +271,32 @@ int stream_command(void)
                     break;
                 }
                 opts.binding = &bindings[i];
-                if (observer_open) {
+                if (prepare) {
+                    struct bridge_control ctl;
+                    struct orchestra_task_identity id;
+                    opts.target_tid = request.target_tid;
+                    if (!prepared || !scheduler_loaded() || opts.binding->identity.tid ||
+                        !read_control(observation_maps.fd[MAP_CONTROL], &ctl) ||
+                        !valid_control(&ctl) ||
+                        (prepared_epoch && prepared_epoch != ctl.scheduler_epoch) ||
+                        !publication_identity(&opts, &observation_maps, ctl.scheduler_epoch, &id)) {
+                        result = EXIT_TASK;
+                        break;
+                    }
+                    prepared_epoch = ctl.scheduler_epoch;
+                    last_sequence = request.sequence;
+                    if (!write_full(STDOUT_FILENO, &response, sizeof(response))) {
+                        result = EXIT_PUB_FAIL;
+                        break;
+                    }
+                    continue;
+                }
+                if (prepared && (!opts.binding->identity.tid ||
+                    (!cursor.epoch && !(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL)))) {
+                    result = EXIT_TASK;
+                    break;
+                }
+                if (observer_open && observe) {
                     report_ticket(&observation_maps, &cursor, &tickets[i], 0);
                     tickets[i].generation = 0;
                     opts.ticket = &tickets[i];
@@ -243,14 +352,23 @@ int stream_command(void)
                 response.status = publish_directive(&opts, &generation);
             response.generation = generation;
         }
-        if (!write_full(STDOUT_FILENO, &response, sizeof(response))) {
-            result = EXIT_PUB_FAIL;
+        if (prepared && !check_pins(&pins, false)) {
+            result = EXIT_MAP_MISSING;
             break;
         }
-        /* A pipelined session must never commit a queued successor after
-         * a failed record. Elapsed SLEEP has a verified replacement RUN. */
-        if ((request.stream_flags & BRIDGE_STREAM_F_SESSION) &&
-            response.status != EXIT_OK && response.status != BRIDGE_STREAM_SLEEP_ELAPSED) {
+        /* Keep separate readbacks and ordered statuses. Flush the valid
+         * prefix and first error before aborting a pipelined session. */
+        bool abort_batch = stream_must_stop(stream_fd, request.stream_flags, response.status);
+        replies[pending++] = response;
+        if (abort_batch || !prepared || pending == STREAM_BURST ||
+            in.used - in.offset < sizeof(request)) {
+            if (!write_full(STDOUT_FILENO, replies, pending * sizeof(response))) {
+                result = EXIT_PUB_FAIL;
+                break;
+            }
+            pending = 0;
+        }
+        if (abort_batch) {
             result = EXIT_PUB_FAIL;
             break;
         }
@@ -266,6 +384,7 @@ int stream_command(void)
     for (unsigned i = 0; i < STREAM_WORKER_LIMIT; i++)
         if (bindings[i].identity.tid && bindings[i].pidfd >= 0)
             close(bindings[i].pidfd);
+    scheduler_files_close(&owner);
     if (stream_fd >= 0)
         close(stream_fd);
     return result != EXIT_OK ? result : (read_status == 0 ? EXIT_OK : EXIT_PUB_FAIL);

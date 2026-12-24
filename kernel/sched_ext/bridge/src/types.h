@@ -50,7 +50,15 @@ struct stream_binding {
     int pidfd;
 };
 
+struct scheduler_files {
+    int state;
+    int ops;
+};
+
 struct options {
+    const struct scheduler_files *session_owner;
+    uint64_t session_epoch;
+    const struct map_set *session_maps;
     struct stream_binding *binding;
     struct stream_cursor *cursor;
     struct stream_ticket *ticket;

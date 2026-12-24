@@ -14,7 +14,7 @@ zstd -qf -9 out/live.cpio -o iso/boot/live.zst
 cp grub.cfg iso/boot/grub/
 grub-script-check iso/boot/grub/grub.cfg
 (cd iso && sha256sum boot/{live.zst,vmlinuz,grub/grub.cfg} EFI/BOOT/BOOTX64.EFI >SHA256SUMS)
-xorriso -as mkisofs -R -J -V ORCHESTRA_LIVE -o "$OUT/ORCHESTRA-OS-RC4-amd64.iso" \
+xorriso -as mkisofs -R -J -V ORCHESTRA_LIVE -o "$OUT/ORCHESTRA-OS-RC6-amd64.iso" \
  --grub2-mbr "$R/tools/usr/lib/grub/i386-pc/boot_hybrid.img" \
  --protective-msdos-label -partition_offset 16 \
  -append_partition 2 0xef out/esp.img -appended_part_as_gpt \

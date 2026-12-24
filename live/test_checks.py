@@ -72,14 +72,21 @@ for changes in (dict(n=0), dict(n=1), dict(n=26), dict(n=32),
 run("validate.awk", [trace().replace(",4,4,0,", ",0,0,0,")], 1, mode="orchestra", kernel=1)
 status = ("abi=2 epoch=4081 generation=120\n"
           "signal sequence=30 epoch=4081\n"
-          "controller_v10 state=NORMAL generation=5\n"
+          "controller_v10 state=NORMAL generation=5 rollback=0\n"
           "telemetry accepted=120 dispatched=120 running=120 deferred_release_fail=0 "
-          "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 stale_lease=0\n")
+          "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 signal_stale=0 stale_lease=0\n")
 obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in range(120))
 throttled = trace().replace(",4,0,0,0,0,4,", ",0,0,0,4,0,4,")
 hinted = throttled.replace(",0,0,0,4,0,4,", ",0,0,1,3,0,4,", 1)
 run("proof.awk", [status, obs, throttled], 0, frames=30,
     contains=("THROTTLE 120/120", "unstable 0   expired 0"))
+for transient in ("DEGRADED", "SATURATED", "RECOVERY", "ROLLBACK"):
+    run("proof.awk", [status.replace("state=NORMAL", "state=" + transient), obs, throttled], 5, frames=30)
+run("proof.awk", [status.replace("rollback=0", "rollback=1"), obs, throttled], 5, frames=30)
+run("proof.awk", [status.replace(" rollback=0", ""), obs, throttled], 1, frames=30)
+run("proof.awk", [status.replace("signal_stale=0", "signal_stale=1"), obs, throttled], 1, frames=30)
+different = obs.replace(" 8 8 8 8 0 0 0 3", " 1 1 1 1 1 0 17 3", 1)
+run("proof.awk", [status, different, throttled], 6, frames=30)
 for broken_controller in ("DISABLED", "INVALID"):
     run("proof.awk", [status.replace("state=NORMAL", "state=" + broken_controller), obs, throttled],
         1, frames=30, reason="inactive or invalid controller")
@@ -120,4 +127,25 @@ for broken in (obs.replace(" 8 8 8 8 ", " 8 8 9 8 ", 1),
                obs.replace(" 0 0 0 3", " 0 1 0 3", 1), obs.replace(" 4081 ", " 4082 ", 1),
                obs.replace(" 0 0 0 3", " 0 0 0 1", 1)):
     run("proof.awk", [status, broken, throttled], 1, frames=30)
+# Use the exact timing program from the console with the selected awk.
+timing = (root / "lab").read_text().split("timing() {", 1)[1].split("'", 2)[1]
+samples = "".join(
+    f"TIMING seq={i} wake_us=1 publish_us=2 decide_us=3 bridge_us=4 collect_us=5 finish_us=6\n"
+    for i in range(1, 31))
+with TemporaryDirectory() as temp:
+    program = Path(temp) / "timing.awk"
+    program.write_text(timing)
+    run(program, [samples], 0, tag="trial", contains=["30 frames", "peak 21 us", "over 100 ms 0"])
+    run(program, [samples.replace("wake_us=1", "wake_us=99980", 1)], 0, tag="trial",
+        contains=["peak 100000 us", "over 100 ms 0"])
+    run(program, [samples.replace("wake_us=1", "wake_us=99981", 1)], 2, tag="trial",
+        contains=["peak 100001 us", "over 100 ms 1"])
+    run(program, [samples.replace("wake_us=1", "wake_us=90000", 1).replace(
+        "seq=2 wake_us=1 publish_us=2", "seq=2 wake_us=1 publish_us=90000")],
+        0, tag="trial", contains=["peak 90020 us", "publish 90000"])
+    run(program, [samples.split("TIMING seq=30")[0]], 2, tag="trial")
+    for malformed in ("", samples.replace("seq=2 ", "seq=1 "), samples.replace(
+            "bridge_us=4", "bridge_us=-1"), samples.replace("finish_us=6", "wrong=6"),
+            samples.replace("wake_us=1 ", "")):
+        run(program, [malformed], 1, tag="trial", contains=["timing unavailable or invalid"])
 print(f"PASS {total} live trace and execution checks using {' '.join(awk)}")

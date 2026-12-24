@@ -7,9 +7,6 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
 {
     struct orchestra_task_identity id = task_identity(p);
     struct bridge_task_state *state = get_task_state(&id, 0);
-    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
-    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
-    struct orchestra_task_diag_v8 *diag = get_task_diag_v8(&id, 0);
     struct bridge_telemetry *tel = global_tel();
     uint64_t now = bpf_ktime_get_ns();
     uint64_t telemetry_generation = 0;
@@ -27,9 +24,15 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
 #endif
     if (tel)
         tel_inc(&tel->running_count);
-    if (!state || !task_tel)
+    /* Ordinary tasks still receive fair accounting. Avoid three
+     * admission-specific map lookups on each untracked switch. */
+    if (!state)
+        return;
+    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
+    if (!task_tel)
         return;
     bpf_spin_lock(&state->lock);
+    int stream = (state->flags & BRIDGE_TASK_F_STREAM) != 0;
     state_generation = state->generation;
     action = state->action;
     requested_cpu = state->requested_cpu;
@@ -40,6 +43,8 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     bpf_spin_unlock(&task_tel->lock);
     if (!state_generation || state_generation != telemetry_generation)
         return;
+    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
+    struct orchestra_task_diag_v8 *diag = get_task_diag_v8(&id, 0);
     if (hot) {
         bpf_spin_lock(&hot->lock);
         hot->flags |= ORCHESTRA_TASK_V8_F_RUNNING;
@@ -76,6 +81,9 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
         bpf_spin_unlock(&task_tel->lock);
         return;
     }
+    /* A retired SLEEP can re-enqueue as RUN. Count every callback in
+     * telemetry, but each signal-bound generation votes only once. */
+    int vote = !stream || !(task_tel->observed & (31u << BRIDGE_OBS_RUNNING));
     uint32_t prior_effective = task_tel->effective_count;
     uint32_t prior_errors = task_tel->error_count;
     task_tel->actual_cpu = cpu;
@@ -128,7 +136,7 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     orchestra_record_execution_v8(&id, action, cpu,
         migrate_target ? ORCHESTRA_MIGRATE_V8_SELECTED :
         (migrate_other ? ORCHESTRA_MIGRATE_V8_FALLBACK :
-                         ORCHESTRA_MIGRATE_V8_NONE));
+                         ORCHESTRA_MIGRATE_V8_NONE), vote);
 }
 
 void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
@@ -136,8 +144,6 @@ void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
 {
     struct orchestra_task_identity id = task_identity(p);
     struct bridge_task_state *state = get_task_state(&id, 0);
-    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
-    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
     struct bridge_telemetry *tel = global_tel();
     uint64_t now = bpf_ktime_get_ns();
     uint64_t delta = 0;
@@ -165,6 +171,8 @@ void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
     state->running_since_ns = 0;
     state->flags &= ~BRIDGE_TASK_F_RUNNING;
     bpf_spin_unlock(&state->lock);
+    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
+    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
     if (hot) {
         bpf_spin_lock(&hot->lock);
         hot->flags &= ~ORCHESTRA_TASK_V8_F_RUNNING;

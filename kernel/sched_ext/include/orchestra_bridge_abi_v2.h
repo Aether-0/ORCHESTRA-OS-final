@@ -67,6 +67,8 @@ struct orchestra_userspace_map_lock { uint32_t opaque; };
 #define BRIDGE_STREAM_F_REQUIRE_SIGNAL  (1u << 1)
 /* Opt in to exclusive, restartable sequences for a local stream only. */
 #define BRIDGE_STREAM_F_SESSION         (1u << 2)
+/* Read-only worker preparation, no new generation or signal. */
+#define BRIDGE_STREAM_F_PREPARE         (1u << 3)
 
 /* A directive carrying this flag is fail-closed until a current signal frame
  * with the same scheduler/controller epoch is available. */
@@ -275,6 +277,7 @@ struct bridge_task_state {
 #define BRIDGE_TASK_F_DEFERRED       (1u << 0)
 #define BRIDGE_TASK_F_RUNNING        (1u << 1)
 #define BRIDGE_TASK_F_THROTTLED      (1u << 2)
+#define BRIDGE_TASK_F_STREAM         (1u << 3)
 
 /* Correlated last outcome, keyed by the same lifetime-stable identity. */
 struct bridge_task_telemetry {

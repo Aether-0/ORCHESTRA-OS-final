@@ -92,13 +92,15 @@ int publish_directive(const struct options *opts,
     bool elapsed = false;
     int result = EXIT_PUB_FAIL;
 
-    if (!scheduler_loaded()) {
+    if (!scheduler_current(opts->session_owner)) {
         fprintf(stderr, "the active scheduler is not %s\n", BRIDGE_OPS_NAME);
         return EXIT_NO_SCHED;
     }
     if (!canonical_to_wire(opts->action, &wire_action))
         return EXIT_ACTION;
-    if (!open_runtime_maps(&maps, opts->cursor != NULL)) {
+    if (opts->session_maps)
+        maps = *opts->session_maps;
+    else if (!open_runtime_maps(&maps, opts->cursor != NULL)) {
         fprintf(stderr, "missing or ABI-incompatible bridge maps: %s\n", strerror(errno));
         return errno == EPROTO ? EXIT_SCHEMA : EXIT_MAP_MISSING;
     }
@@ -108,7 +110,8 @@ int publish_directive(const struct options *opts,
         result = EXIT_PERM;
         goto out;
     }
-    if (!read_control(maps.fd[MAP_CONTROL], &control) || !valid_control(&control)) {
+    if (!read_control(maps.fd[MAP_CONTROL], &control) || !valid_control(&control) ||
+        (opts->session_maps && opts->session_epoch != control.scheduler_epoch)) {
         fprintf(stderr, "invalid control ABI\n");
         result = EXIT_SCHEMA;
         goto out;
@@ -325,7 +328,7 @@ int publish_directive(const struct options *opts,
 out:
     if (lock_fd >= 0)
         close(lock_fd);
-    map_set_close(&maps);
+    if (!opts->session_maps) map_set_close(&maps);
     return result;
 }
 
@@ -362,7 +365,7 @@ int publish_signal(const struct options *opts)
     int lock_fd = -1;
     int result = EXIT_PUB_FAIL;
 
-    if (!scheduler_loaded()) {
+    if (!scheduler_current(opts->session_owner)) {
         fprintf(stderr, "the active scheduler is not %s\n", BRIDGE_OPS_NAME);
         return EXIT_NO_SCHED;
     }
@@ -387,7 +390,9 @@ int publish_signal(const struct options *opts)
         fprintf(stderr, "signal fields are outside the fixed-point ABI bounds\n");
         return EXIT_ARGS;
     }
-    if (!open_runtime_maps(&maps, true)) {
+    if (opts->session_maps)
+        maps = *opts->session_maps;
+    else if (!open_runtime_maps(&maps, true)) {
         fprintf(stderr, "missing or ABI-incompatible bridge maps: %s\n", strerror(errno));
         return errno == EPROTO ? EXIT_SCHEMA : EXIT_MAP_MISSING;
     }
@@ -397,7 +402,8 @@ int publish_signal(const struct options *opts)
         result = EXIT_PERM;
         goto out;
     }
-    if (!read_control(maps.fd[MAP_CONTROL], &control) || !valid_control(&control)) {
+    if (!read_control(maps.fd[MAP_CONTROL], &control) || !valid_control(&control) ||
+        (opts->session_maps && opts->session_epoch != control.scheduler_epoch)) {
         fprintf(stderr, "invalid control ABI\n");
         result = EXIT_SCHEMA;
         goto out;
@@ -521,7 +527,7 @@ int publish_signal(const struct options *opts)
 out:
     if (lock_fd >= 0)
         close(lock_fd);
-    map_set_close(&maps);
+    if (!opts->session_maps) map_set_close(&maps);
     return result;
 }
 

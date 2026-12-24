@@ -188,7 +188,10 @@ static __always_inline void orchestra_execute_action(
     sync_task_state_for_action(state, dir->generation, dir->action,
                                dir->target_cpu, now);
     bpf_spin_lock(&state->lock);
-    state->flags &= ~ORCHESTRA_TASK_STATE_F_POLICY;
+    state->flags &= ~(ORCHESTRA_TASK_STATE_F_POLICY | BRIDGE_TASK_F_STREAM);
+    if (source == ORCHESTRA_DECISION_SOURCE_BRIDGE &&
+        (dir->flags & BRIDGE_DIRECTIVE_F_REQUIRE_SIGNAL))
+        state->flags |= BRIDGE_TASK_F_STREAM;
     if (source == ORCHESTRA_DECISION_SOURCE_POLICY &&
         fallback_reason == BRIDGE_FALLBACK_NONE)
         state->flags |= ORCHESTRA_TASK_STATE_F_POLICY;

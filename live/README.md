@@ -1,4 +1,4 @@
-# ORCHESTRA-OS live hardware test RC4
+# ORCHESTRA-OS live hardware test RC6
 
 This builds a disposable amd64 Linux environment for scheduler experiments.
 It starts with sched_ext disabled and offers three opt-in kernel trials.
@@ -24,7 +24,7 @@ mkdir -p "$build/src/orchestra"
 git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
 cd "$build"
 bash rebuild
-sha256sum out/ORCHESTRA-OS-RC4-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC6-amd64.iso
 ```
 
 The standalone kit already has the build layout. Run `bash rebuild` in a
@@ -35,13 +35,44 @@ and retain the digest check. Build timestamps and filesystem identifiers
 vary. Compare the kernel, initramfs contents and scheduler binaries when
 checking a separate build.
 
+## Trial lifetime and timing
+
+The console starts the loader with --trial and a private FIFO. The loader
+keeps the scheduler link open without pinning it. EOF releases the link.
+Unexpected input and a 45 second poll timeout also release it and fail
+the test. This bounds a responsive loader. A kernel freeze can still
+require a restart. The console checks the owner and enable sequence
+before and after each workload. The loader verifies its map pins before
+removing them. A killed loader can leave map pins behind. In that case
+stop and reboot. The separate --load and --unload commands still support
+persistent attachments.
+
+The live menu enables ORCHESTRA_TIMING=1. It records the last 64 completed
+ticks and writes TIMING lines to stderr after worker shutdown. Option T
+shows the last run of each mode. The peak covers one whole tick from its
+scheduled wake to CSV output. Stage peaks are independent. The decision
+stage includes waiting for workers, including the planned half-tick wait
+in userspace mode. A late tick or incomplete trace prevents a clean PASS.
+For small groups the last ready worker wakes the waiting parent, which
+still checks each snapshot. The prepared bridge groups available replies
+without waiting for extra requests and re-reads scheduler state and owner
+through open sysfs files for every publication.
+
+Run bash recovery-vm after the build to test normal control loss,
+unexpected input, the attached timeout and forced loader exit inside
+an isolated virtual machine.
+
 ## How the live stream works
 
 Workers sleep on shared notification counters. A wakeup prompts another
 check of the sequence and deadline. The parent sends up to eight ordered
-records at a time. SLEEP starts a new batch so earlier map writes do not
-consume its 35 ms deadline. A frame receives a local acknowledgment after its
-replies validate. The writes in the kernel remain sequential. Earlier
+records at a time. The live test uses `--prepare-bridge` to bind each
+worker before starting the clock. PREPARE publishes no signal, advances
+no generation and earns no credit. A prepared SLEEP shares an absolute
+deadline of 80% of the sampling interval, capped at 80 ms from sampling.
+The native controller can shorten this limit. Without preparation, each
+SLEEP starts a new batch with a 35 ms submission deadline.
+A frame receives a local acknowledgment after its replies validate. The writes in the kernel remain sequential. Earlier
 records may already be visible when a later record fails. In that case
 the test stops and discards any pending checkpoint.
 
@@ -52,10 +83,23 @@ Elsewhere it repeats the procfs and map validation. Either path rejects
 an identity change. The 64-worker bound also applies without telemetry.
 
 In kernel evaluation an all-zero Q-table row has no learned preference.
-Tie-breaking takes the publisher state, allowed CPU count and default
-migration and yield thresholds into account. The live controller can
-still override this choice. Interpret the per-action denominators when
-comparing builds because the request distribution has changed.
+The worker follows an eligible publisher hint under the current controller
+state, CPU affinity and default migration and yield thresholds. A cold
+SLEEP requires two consecutive idle hints. Only one worker slot is eligible
+every other tick, rotating across the group. The intervening service
+frame avoids switching two workers together. After SLEEP or THROTTLE,
+that worker waits for at least 5 ms of its own CPU time before requesting
+another cold SLEEP. This estimates the service needed to replenish the
+20 ms fair deferral balance at four times actual runtime. The kernel still
+checks its own balance. A learned row retains precedence. Compare each
+action separately because the request distribution has changed.
+
+The native controller counts one coordination vote per signal-bound
+generation and keeps raw callback counts separately. It evaluates complete
+100 ms windows and allows 200 ms for an update to settle. An observed-only
+frame uses freshness and continuity for signal quality. Forecast checks
+apply when a prediction was actually used. Signal retention and forecast
+validity have separate deadlines.
 
 Each new signal carries the policy and controller context for its own
 frame. A change within a frame aborts the stream. An unchanged controller
@@ -83,6 +127,8 @@ bash checks
 bash analysis-check
 bash san-vm
 bash deadline-vm
+bash soak-vm
+bash action-vm
 ```
 
 The QEMU runs use TCG, emulated USB media, a virtual keyboard and no
@@ -92,6 +138,15 @@ warning as a completed interaction and prints it separately. It rejects
 missing results, false completion after cancellation and failed cleanup.
 The host suite disables leak detection for restricted environments.
 The sanitizer VM enables it. Check all 13 case results.
+
+The one-vCPU soak uses an instruction-counted guest clock for 60 guest
+seconds. It checks 600 frames and 2,400 observations with a 100 ms period.
+Run `python3 verify_soak.py tests/soak.serial` to check the trace again.
+Use the two-vCPU action probe to submit all five actions directly to each
+backend under synthetic load signals. It reports each substitution and
+requires migration to the requested CPU and an effective YIELD. A hint
+miss fails this probe even when another callback reaches the target.
+Neither diagnostic measures hardware latency or represents a real workload.
 
 ## Interpreting the evidence
 
@@ -130,8 +185,9 @@ The sanitizer VM enables it. Check all 13 case results.
   A hard callback error or a missing execution record fails the trial.
 - A test can show full execution coverage with fewer request matches.
   Controller overrides, changed sleep requests and transient publication
-  fallbacks contribute to the difference. Matching only RUN triggers a
-  warning. The callbacks cannot establish a speed benefit, a precise
+  fallbacks contribute to the difference. Any unmatched request,
+  a RUN-only match set, a rollback or a final controller state other
+  than NORMAL triggers a warning. The callbacks cannot establish a speed benefit, a precise
   delay or long-term fairness. The kernel CSV keeps effective successes
   separate from publication acknowledgments. Read the OBS records for
   kernel execution evidence.
@@ -141,4 +197,4 @@ The sanitizer VM enables it. Check all 13 case results.
   it. Absolute sequence checks remain in place for other publishers.
 - QEMU can verify the loader, callbacks, cleanup and menu. Physical
   firmware, keyboard support and scheduling latency still need testing.
-  Stop on FAIL or STOP. Photograph each test, L and D before powering off.
+  Stop on WARN, FAIL or STOP. Photograph each test, L, T and D before powering off.

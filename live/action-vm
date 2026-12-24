@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Use the two-vCPU guest with a fresh attachment for each backend.
+set -euo pipefail
+. ./env
+d=actions
+bash guest-base "$d"
+cc -std=c11 -O2 -Wall -Werror -I"$ORCH/kernel/sched_ext/include" action-probe.c -o "$d/bin/action-probe"
+head -n 8 deadline-init > "$d/init"
+cat >> "$d/init" <<'INIT'
+for m in 2 0; do
+  echo "BEGIN mode=$m"
+  cd /opt/orchestra/$m
+  timeout -k 3 150 ./orchestra_loader --load "$PWD/orchestra_sched.bpf.o" || break
+  timeout -k 2 20 /bin/action-probe
+  echo "Result=$?"
+  orchestra_bridge --status | grep -E '^(controller_v10|telemetry |abi=)'
+  timeout -k 2 12 ./orchestra_loader --unload
+  echo "Unloaded $? state=$(cat /sys/kernel/sched_ext/state)"
+  [ "$(cat /sys/kernel/sched_ext/state)" = disabled ] || break
+done
+poweroff -f
+INIT
+chmod 755 "$d/init"
+python3 pack.py "$d" >out/actions.cpio
+zstd -qf -3 out/actions.cpio -o out/actions.zst
+mkdir -p tests
+timeout 420s qemu-system-x86_64 -L "$R/vmdata" -machine q35,accel=tcg -cpu max -smp 2 -m 2048 \
+    -display none -serial stdio -monitor none -nic none -no-reboot -kernel "$K/vmlinuz" \
+    -append "console=ttyS0,115200 loglevel=3 panic=1" -initrd out/actions.zst | tee tests/action-vm.serial
+python3 verify_actions.py tests/action-vm.serial
