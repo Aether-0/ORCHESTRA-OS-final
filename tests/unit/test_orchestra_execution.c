@@ -63,10 +63,12 @@ static void tel_inc(uint64_t *value) { assert(!held); (*value)++; }
 static uint64_t bpf_ktime_get_ns(void) { assert(!held); return clock_ns; }
 static int32_t bpf_get_smp_processor_id(void) { assert(!held); return current_cpu; }
 
+static unsigned votes;
 static void orchestra_record_execution_v8(const struct orchestra_task_identity *id,
                                           uint32_t action, int32_t cpu,
-                                          uint32_t outcome)
+                                          uint32_t outcome, int vote)
 {
+    if (vote) votes++;
     check_key(id, 0);
     assert(cpu == current_cpu && action == task.action);
     recorded_outcome = outcome;
@@ -143,6 +145,20 @@ int main(void)
     orchestra_sched_stopping(&worker, false);
     assert(counters.effective_count == count && recorded == events);
     assert(counters.observed == bridge_observed_bit(BRIDGE_OBS_ACCEPTED, task.action));
+    task.flags |= BRIDGE_TASK_F_STREAM;
+    unsigned before = votes;
+    task.eligible_ns = 270;
+    execute(ORCHESTRA_ACTION_SLEEP, 275, 280);
+    assert(votes == before + 1);
+    task.action = counters.action = ORCHESTRA_ACTION_RUN;
+    counters.observed |= bridge_observed_bit(BRIDGE_OBS_DISPATCHED, task.action);
+    clock_ns = 290;
+    orchestra_sched_running(&worker);
+    assert(votes == before + 1);
+    assert(counters.observed & bridge_observed_bit(BRIDGE_OBS_RUNNING, task.action));
+    task.flags &= ~BRIDGE_TASK_F_STREAM;
+    orchestra_sched_running(&worker);
+    assert(votes == before + 2);
     puts("PASS sched_ext running/stopping, five actions, generation and accounting");
     return 0;
 }

@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <time.h>
 
+#include <sys/stat.h>
+#include "tasks.h"
 #include "stream.h"
 #include "publication.h"
 #include "validation.h"
@@ -105,12 +107,48 @@ static void report_ticket(const struct map_set *maps,
             ticket->published, !!(t.observed & BRIDGE_OBS_HINT_MISS));
 }
 
+/* Only a TID and transport sequence can accompany a preflight record. */
+static bool valid_prepare(const struct bridge_stream_request *r)
+{
+    struct bridge_stream_request expected = {
+        .magic = BRIDGE_STREAM_MAGIC, .abi_version = ORCHESTRA_ABI_VERSION,
+        .value_size = sizeof(expected), .sequence = r->sequence,
+        .stream_flags = BRIDGE_STREAM_F_SESSION | BRIDGE_STREAM_F_PREPARE,
+        .target_tid = r->target_tid
+    };
+    return r->sequence && r->target_tid && !memcmp(&expected, r, sizeof(expected));
+}
+
+struct pin_snapshot {
+    dev_t dev[MAP_SIGNAL + 1];
+    ino_t ino[MAP_SIGNAL + 1];
+};
+
+/* Reuse the checked descriptors only while their original pins survive. */
+static bool check_pins(struct pin_snapshot *pins, bool capture)
+{
+    for (int i = MAP_CONTROL; i <= MAP_SIGNAL; i++) {
+        struct stat st;
+        if (lstat(map_specs[i].path, &st) || !S_ISREG(st.st_mode))
+            return false;
+        if (capture) {
+            pins->dev[i] = st.st_dev;
+            pins->ino[i] = st.st_ino;
+        } else if (pins->dev[i] != st.st_dev || pins->ino[i] != st.st_ino)
+            return false;
+    }
+    return true;
+}
+
 int stream_command(void)
 {
     struct stream_cursor cursor = {0};
     struct stream_binding bindings[STREAM_WORKER_LIMIT] = {0};
     struct stream_ticket tickets[STREAM_WORKER_LIMIT] = {0};
     struct map_set observation_maps;
+    struct pin_snapshot pins = {0};
+    bool prepared = false;
+    uint64_t prepared_epoch = 0;
     const char *audit = getenv("ORCHESTRA_OBSERVE");
     bool observe = audit && strcmp(audit, "1") == 0;
     bool observer_open = false;
@@ -142,7 +180,10 @@ int stream_command(void)
         opts.lease_ns = DEFAULT_LEASE_NS;
         opts.controller_state = ORCHESTRA_CTRL_NORMAL;
         opts.policy_mode = ORCHESTRA_POLICY_EVALUATE;
-        if (request.magic != BRIDGE_STREAM_MAGIC ||
+        bool prepare = (request.stream_flags & BRIDGE_STREAM_F_PREPARE) != 0;
+        if (prepare ? (!valid_prepare(&request) || cursor.epoch ||
+                       request.sequence <= last_sequence) :
+            (request.magic != BRIDGE_STREAM_MAGIC ||
             request.abi_version != ORCHESTRA_ABI_VERSION ||
             request.value_size != sizeof(request) ||
             request.sequence == 0 || request.sequence <= last_sequence ||
@@ -158,24 +199,35 @@ int stream_command(void)
             request.expiry_duration_ns == 0 ||
             request.expiry_duration_ns > BRIDGE_EXPIRY_MAX_NS ||
             ((request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) != 0 &&
-             !stream_signal_fields_valid(&request))) {
+             !stream_signal_fields_valid(&request)))) {
             response.status = EXIT_ARGS;
         } else {
             if (request.stream_flags & BRIDGE_STREAM_F_SESSION) {
                 if (stream_fd < 0) {
-                    if (!(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL) ||
+                    if ((!prepare && !(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL)) ||
                         (stream_fd = acquire_stream_lock()) < 0) {
                         fprintf(stderr, "cannot claim exclusive signal stream\n");
                         result = EXIT_PERM;
                         break;
                     }
-                    if (observe) {
-                        observer_open = open_runtime_maps(&observation_maps, true);
+                    prepared = prepare;
+                    if (observe || prepared) {
+                        observer_open = (!prepared || check_pins(&pins, true)) &&
+                            open_runtime_maps(&observation_maps, true);
                         if (!observer_open) {
                             result = EXIT_MAP_MISSING;
                             break;
                         }
                     }
+                }
+                if (prepared) {
+                    if (!check_pins(&pins, false)) {
+                        fprintf(stderr, "bridge map pins changed during session\n");
+                        result = EXIT_MAP_MISSING;
+                        break;
+                    }
+                    opts.session_maps = &observation_maps;
+                    opts.session_epoch = prepared_epoch;
                 }
                 opts.cursor = &cursor;
                 unsigned i;
@@ -187,7 +239,32 @@ int stream_command(void)
                     break;
                 }
                 opts.binding = &bindings[i];
-                if (observer_open) {
+                if (prepare) {
+                    struct bridge_control ctl;
+                    struct orchestra_task_identity id;
+                    opts.target_tid = request.target_tid;
+                    if (!prepared || !scheduler_loaded() || opts.binding->identity.tid ||
+                        !read_control(observation_maps.fd[MAP_CONTROL], &ctl) ||
+                        !valid_control(&ctl) ||
+                        (prepared_epoch && prepared_epoch != ctl.scheduler_epoch) ||
+                        !publication_identity(&opts, &observation_maps, ctl.scheduler_epoch, &id)) {
+                        result = EXIT_TASK;
+                        break;
+                    }
+                    prepared_epoch = ctl.scheduler_epoch;
+                    last_sequence = request.sequence;
+                    if (!write_full(STDOUT_FILENO, &response, sizeof(response))) {
+                        result = EXIT_PUB_FAIL;
+                        break;
+                    }
+                    continue;
+                }
+                if (prepared && (!opts.binding->identity.tid ||
+                    (!cursor.epoch && !(request.stream_flags & BRIDGE_STREAM_F_PUBLISH_SIGNAL)))) {
+                    result = EXIT_TASK;
+                    break;
+                }
+                if (observer_open && observe) {
                     report_ticket(&observation_maps, &cursor, &tickets[i], 0);
                     tickets[i].generation = 0;
                     opts.ticket = &tickets[i];
@@ -242,6 +319,10 @@ int stream_command(void)
             if (response.status == EXIT_OK)
                 response.status = publish_directive(&opts, &generation);
             response.generation = generation;
+        }
+        if (prepared && !check_pins(&pins, false)) {
+            result = EXIT_MAP_MISSING;
+            break;
         }
         if (!write_full(STDOUT_FILENO, &response, sizeof(response))) {
             result = EXIT_PUB_FAIL;

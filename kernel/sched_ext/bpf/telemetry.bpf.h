@@ -266,7 +266,7 @@ static ORCHESTRA_NOINLINE void orchestra_record_result(
 
 static ORCHESTRA_NOINLINE void orchestra_record_execution_v8(
     const struct orchestra_task_identity *id, uint32_t action, int32_t cpu,
-    uint32_t migration_outcome)
+    uint32_t migration_outcome, int vote)
 {
     struct orchestra_task_hot_v8 *hot = get_task_hot_v8(id, 0);
     struct orchestra_task_diag_v8 *diag = get_task_diag_v8(id, 0);
@@ -298,6 +298,10 @@ static ORCHESTRA_NOINLINE void orchestra_record_execution_v8(
             diag->migration_success_count++;
         bpf_spin_unlock(&diag->lock);
     }
+    if (tel)
+        tel8_action_inc(tel->action_executed_count, action);
+    if (!vote)
+        return;
     if (coord_task) {
         bpf_spin_lock(&coord_task->lock);
         policy_action = coord_task->policy_selected_action;
@@ -346,8 +350,6 @@ static ORCHESTRA_NOINLINE void orchestra_record_execution_v8(
 #endif
     orchestra_coord_record_execution(policy_action, capability_action, action,
                                      now);
-    if (tel)
-        tel8_action_inc(tel->action_executed_count, action);
 }
 
 static ORCHESTRA_NOINLINE void orchestra_record_defer_v8(

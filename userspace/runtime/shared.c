@@ -33,12 +33,20 @@ void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
      * invalid here because the mappings span several processes. */
     uint64_t remaining = deadline_ns - now;
     if (remaining > UINT64_C(100000000)) remaining = UINT64_C(100000000);
-    struct timespec pause = { .tv_nsec = (long)remaining };
-    if (syscall(SYS_futex, word, FUTEX_WAIT, seen, &pause, NULL, 0) == -1 &&
+    /* Preemption before the syscall must not start a fresh relative wait.
+     * WAIT_BITSET defaults to CLOCK_MONOTONIC. */
+    uint64_t wake_ns = now + remaining;
+    struct timespec until = {
+        .tv_sec = (time_t)(wake_ns / UINT64_C(1000000000)),
+        .tv_nsec = (long)(wake_ns % UINT64_C(1000000000))
+    };
+    if (syscall(SYS_futex, word, FUTEX_WAIT_BITSET, seen, &until, NULL,
+                FUTEX_BITSET_MATCH_ANY) == -1 &&
         errno != EAGAIN && errno != EINTR && errno != ETIMEDOUT) {
         /* Restricted environments may lack futex. Retain bounded polling. */
-        if (pause.tv_nsec > 500000) pause.tv_nsec = 500000;
-        (void)nanosleep(&pause, NULL);
+        now = monotonic_ns();
+        if (now < wake_ns)
+            sleep_until_ns(now + (wake_ns - now > 500000 ? 500000 : wake_ns - now));
     }
 }
 

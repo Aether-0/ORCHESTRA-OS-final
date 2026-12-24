@@ -72,14 +72,21 @@ for changes in (dict(n=0), dict(n=1), dict(n=26), dict(n=32),
 run("validate.awk", [trace().replace(",4,4,0,", ",0,0,0,")], 1, mode="orchestra", kernel=1)
 status = ("abi=2 epoch=4081 generation=120\n"
           "signal sequence=30 epoch=4081\n"
-          "controller_v10 state=NORMAL generation=5\n"
+          "controller_v10 state=NORMAL generation=5 rollback=0\n"
           "telemetry accepted=120 dispatched=120 running=120 deferred_release_fail=0 "
-          "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 stale_lease=0\n")
+          "deferred_cpu_fail=0 bad_id=0 bad_cpu=0 map_err=0 signal_invalid=0 signal_stale=0 stale_lease=0\n")
 obs = "".join(f"OBS 4081 {i%4+1} {800+i%4} {i+1} 3 8 8 8 8 0 0 0 3 0\n" for i in range(120))
 throttled = trace().replace(",4,0,0,0,0,4,", ",0,0,0,4,0,4,")
 hinted = throttled.replace(",0,0,0,4,0,4,", ",0,0,1,3,0,4,", 1)
 run("proof.awk", [status, obs, throttled], 0, frames=30,
     contains=("THROTTLE 120/120", "unstable 0   expired 0"))
+for transient in ("DEGRADED", "SATURATED", "RECOVERY", "ROLLBACK"):
+    run("proof.awk", [status.replace("state=NORMAL", "state=" + transient), obs, throttled], 5, frames=30)
+run("proof.awk", [status.replace("rollback=0", "rollback=1"), obs, throttled], 5, frames=30)
+run("proof.awk", [status.replace(" rollback=0", ""), obs, throttled], 1, frames=30)
+run("proof.awk", [status.replace("signal_stale=0", "signal_stale=1"), obs, throttled], 1, frames=30)
+different = obs.replace(" 8 8 8 8 0 0 0 3", " 1 1 1 1 1 0 17 3", 1)
+run("proof.awk", [status, different, throttled], 6, frames=30)
 for broken_controller in ("DISABLED", "INVALID"):
     run("proof.awk", [status.replace("state=NORMAL", "state=" + broken_controller), obs, throttled],
         1, frames=30, reason="inactive or invalid controller")

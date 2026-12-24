@@ -140,6 +140,11 @@ int run_experiment(const run_options_t *opts) {
         }
     }
 
+    /* Prepare identities without publishing or discarding any decisions. */
+    if (opts->prepare_bridge &&
+        !kernel_bridge_prepare(&kernel_session, workers, pids))
+        goto cleanup;
+
     int admitted_rt_exempt = actual_rt_exempt_count(workers);
     fprintf(stderr, "workers=%d eligible=%d rt-exempt-requested=%d rt-exempt-admitted=%d mode=%s tick=%dms tamper-every=%d seed=%llu signal-schema=%u state-schema=%u policy-mode=%s\n",
             worker_count, worker_count - admitted_rt_exempt, rt_exempt,
@@ -170,9 +175,6 @@ int run_experiment(const run_options_t *opts) {
     machine.requested.jitter_sigma = jitter_floor;
 
     uint64_t interval_ns = (uint64_t)(unsigned int)interval_ms * 1000000ull;
-    uint64_t start_ns = monotonic_ns();
-    uint64_t next_publish_ns = start_ns + interval_ns;
-
     signal_payload_t frame = {
         .magic = SIGNAL_MAGIC,
         .schema_version = SIGNAL_SCHEMA_VERSION,
@@ -200,6 +202,9 @@ int run_experiment(const run_options_t *opts) {
         fprintf(stderr, "Cannot write CSV header\n");
         goto cleanup;
     }
+
+    uint64_t start_ns = monotonic_ns();
+    uint64_t next_publish_ns = start_ns + interval_ns;
 
     while (!stop_requested() && !atomic_load(&bus->stop)) {
         sleep_until_ns(next_publish_ns);
@@ -272,13 +277,17 @@ int run_experiment(const run_options_t *opts) {
             continue;
         }
         tick = candidate_sequence;
+        uint64_t published_ns = monotonic_ns();
         signal_runtime_event(&bus->frame_event);
 
         /* The nominal timer can already be in the past when the frame
          * is published. Give both backends time relative to this frame.
          * Preserve the absolute cadence below so late ticks are counted. */
-        uint64_t half_tick = applied.monotonic_ns + interval_ns / 2u;
-        uint64_t sample_deadline = applied.monotonic_ns + interval_ns * 9u / 10u;
+        uint64_t expiry_ns = applied.monotonic_ns + applied.max_age_ns;
+        uint64_t half_tick = published_ns + interval_ns / 2u;
+        uint64_t sample_deadline = published_ns + interval_ns * 9u / 10u;
+        if (half_tick > expiry_ns) half_tick = expiry_ns;
+        if (sample_deadline > expiry_ns) sample_deadline = expiry_ns;
         if (kernel_session.active) {
             /* A worker can only acknowledge after bridge publication. */
             wait_for_worker_decisions(workers, applied.sequence, half_tick);
@@ -308,6 +317,11 @@ int run_experiment(const run_options_t *opts) {
         if (kernel_session.active) {
             /* The first snapshot feeds the controller. Give workers time
              * to acknowledge the reply before collecting this CSV row. */
+            /* Collect late acknowledgments within the original freshness
+             * bound. The absolute clock below still accounts for lateness. */
+            uint64_t reply_deadline = monotonic_ns() + interval_ns / 2u;
+            if (reply_deadline > sample_deadline)
+                sample_deadline = reply_deadline < expiry_ns ? reply_deadline : expiry_ns;
             wait_for_worker_sequence(workers, applied.sequence, sample_deadline);
             metrics = compute_metrics(workers, &applied, metric_forecast_error,
                                       interval_ms, &burst_tracker);

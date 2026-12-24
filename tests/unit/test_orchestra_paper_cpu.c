@@ -1943,18 +1943,24 @@ static bool test_bridge_evaluation_ties(void) {
     double table[QTABLE_SIZE] = {0};
     uint64_t rng = 42;
     signal_payload_t frame = { .cpu_now = 0.20, .decision_cpu = 0.25 };
-    unsigned mask = 0;
-    for (int i = 0; i < 128; i++) {
+    signal_payload_t sample = { .monotonic_ns = 123, .max_age_ns = 300000000 };
+    CHECK(frame_sleep_deadline(&sample) == 80000123);
+    sample.max_age_ns = 150000000;
+    CHECK(frame_sleep_deadline(&sample) == 40000123);
+    sample.monotonic_ns = UINT64_MAX;
+    CHECK(!frame_sleep_deadline(&sample));
+    for (int i = 0; i < ACTION_COUNT; i++) {
+        frame.directive = (uint32_t)i;
         action_t a = bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_NORMAL, &rng);
-        mask |= 1u << a;
+        CHECK(a == (i == ACT_SLEEP || i == ACT_THROTTLE ? (action_t)i : ACT_RUN));
         CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_RECOVERY, &rng) == ACT_RUN);
     }
-    CHECK(mask == ((1u << ACT_RUN) | (1u << ACT_SLEEP) | (1u << ACT_THROTTLE)));
     frame.cpu_now = 0.6;
-    mask = 0;
-    for (int i = 0; i < 64; i++)
-        mask |= 1u << bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_RECOVERY, &rng);
-    CHECK(mask == ((1u << ACT_RUN) | (1u << ACT_YIELD)));
+    frame.directive = ACT_YIELD;
+    CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_RECOVERY, &rng) == ACT_YIELD);
+    frame.directive = ACT_SLEEP;
+    CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_DEGRADED, &rng) == ACT_RUN);
+    CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_NORMAL, &rng) == ACT_SLEEP);
     table[qindex(0, ACT_MIGRATE)] = 1.0;
     CHECK(bridge_evaluation_action(table, 0, &frame, CONTROL_STATE_DISABLED, &rng) == ACT_MIGRATE);
     return true;

@@ -30,6 +30,7 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     if (!state || !task_tel)
         return;
     bpf_spin_lock(&state->lock);
+    int stream = (state->flags & BRIDGE_TASK_F_STREAM) != 0;
     state_generation = state->generation;
     action = state->action;
     requested_cpu = state->requested_cpu;
@@ -76,6 +77,9 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
         bpf_spin_unlock(&task_tel->lock);
         return;
     }
+    /* A retired SLEEP can re-enqueue as RUN. Count every callback in
+     * telemetry, but each signal-bound generation votes only once. */
+    int vote = !stream || !(task_tel->observed & (31u << BRIDGE_OBS_RUNNING));
     uint32_t prior_effective = task_tel->effective_count;
     uint32_t prior_errors = task_tel->error_count;
     task_tel->actual_cpu = cpu;
@@ -128,7 +132,7 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     orchestra_record_execution_v8(&id, action, cpu,
         migrate_target ? ORCHESTRA_MIGRATE_V8_SELECTED :
         (migrate_other ? ORCHESTRA_MIGRATE_V8_FALLBACK :
-                         ORCHESTRA_MIGRATE_V8_NONE));
+                         ORCHESTRA_MIGRATE_V8_NONE), vote);
 }
 
 void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,

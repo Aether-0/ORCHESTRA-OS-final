@@ -211,6 +211,7 @@ static void *stress_reader_thread(void *opaque) {
     }
 
     uint64_t last_sequence = 0;
+    unsigned idle_polls = 0;
     for (unsigned int attempt = 0; attempt < STRESS_READER_ATTEMPT_LIMIT; ++attempt) {
         if (atomic_load_explicit(&context->abort_requested, memory_order_acquire) != 0)
             break;
@@ -253,7 +254,8 @@ static void *stress_reader_thread(void *opaque) {
         /* Empty spins can consume the entire attempt budget while the
          * publisher is descheduled. Back off only on an unchanged frame.
          * Keep the attempt bound and the final sequence assertion. */
-        if (read_result == FRAME_NO_NEW && (attempt & 127u) == 127u) {
+        idle_polls = read_result == FRAME_NO_NEW ? idle_polls + 1u : 0u;
+        if (idle_polls >= 32 && (idle_polls & 15u) == 0u) {
             const struct timespec idle = { .tv_nsec = 50000 };
             (void)nanosleep(&idle, NULL);
         } else if ((attempt & 31u) == 0u) {

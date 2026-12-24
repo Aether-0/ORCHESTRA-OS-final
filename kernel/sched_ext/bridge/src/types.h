@@ -51,6 +51,8 @@ struct stream_binding {
 };
 
 struct options {
+    uint64_t session_epoch;
+    const struct map_set *session_maps;
     struct stream_binding *binding;
     struct stream_cursor *cursor;
     struct stream_ticket *ticket;

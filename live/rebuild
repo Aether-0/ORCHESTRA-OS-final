@@ -41,4 +41,4 @@ bash build-user
 bash mkgrub
 bash notices
 bash mkiso
-sha256sum out/ORCHESTRA-OS-RC4-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC5-amd64.iso

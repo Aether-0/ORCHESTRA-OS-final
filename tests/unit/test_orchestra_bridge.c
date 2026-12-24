@@ -465,6 +465,20 @@ static void test_signal_context_transition(void)
 
 int main(void)
 {
+    struct bridge_stream_request r = {
+        .magic = BRIDGE_STREAM_MAGIC, .abi_version = ORCHESTRA_ABI_VERSION,
+        .value_size = sizeof(r), .target_tid = 1, .sequence = 1,
+        .stream_flags = BRIDGE_STREAM_F_PREPARE | BRIDGE_STREAM_F_SESSION
+    };
+    assert(valid_prepare(&r));
+    r.action = ORCHESTRA_ACTION_SLEEP;
+    assert(!valid_prepare(&r));
+    r.action = 0;
+    r.signal_sequence = 1;
+    assert(!valid_prepare(&r));
+    r.signal_sequence = 0;
+    r.stream_flags |= BRIDGE_STREAM_F_PUBLISH_SIGNAL;
+    assert(!valid_prepare(&r));
     test_signal_context_transition();
     test_thread_lifetime();
     test_final_observation();

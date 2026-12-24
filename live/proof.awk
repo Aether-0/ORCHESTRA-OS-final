@@ -38,6 +38,7 @@ FILENAME==ARGV[1] {
         ++controllers
         read_fields()
         controller=field["state"]
+        rollbacks=required("rollback")
         if (controller !~ /^(NORMAL|DEGRADED|SATURATED|ROLLBACK|RECOVERY)$/ ||
             !required("generation")) reject("inactive or invalid controller")
         delete field
@@ -53,6 +54,7 @@ FILENAME==ARGV[1] {
         check_counter("bad_cpu",0)
         check_counter("map_err",0)
         check_counter("signal_invalid",0)
+        check_counter("signal_stale",0)
         check_counter("stale_lease",0)
         delete field
     }
@@ -117,7 +119,7 @@ END {
         if (coverage[tid]>0) ++active
     }
     printf "  Signal %d   generation %d   workers %d/4   kernel ran %d/%d\n",sequence,generation,active,executed,frames*4
-    printf "  Controller %s\n",controller
+    printf "  Controller %s   rollbacks %d\n",controller,rollbacks
     if (hint_misses) printf "  Migration hint missed in %d generations   effective %d/%d\n",hint_misses,effective,frames*4
     printf "  Request matched %d/%d   bridge changed %d\n",matched,frames*4,changed
     printf "  Fallback seen %d   last reason was controller override %d\n",fallback,overrides
@@ -135,4 +137,6 @@ END {
     if (!nonrun) exit 2
     if (hint_misses) exit 3
     if (unstable || expired) exit 4
+    if (controller!="NORMAL" || rollbacks) exit 5
+    if (changed || matched!=records) exit 6
 }

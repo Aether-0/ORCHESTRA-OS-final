@@ -179,12 +179,17 @@ static ORCHESTRA_NOINLINE int orchestra_read_runtime_state(
             signal->confidence_permille <
                 controller->prediction_confidence_threshold) {
             signal_reason = BRIDGE_FALLBACK_SIGNAL_INVALID;
-        } else if (controller_present && signal->prediction_used &&
-                   signal->expires_ns - signal->published_ns >
-                       controller->prediction_horizon_ns) {
-            signal_reason = BRIDGE_FALLBACK_SIGNAL_INVALID;
         } else {
-            accepted_signal = 1;
+            uint64_t until = signal->expires_ns;
+            if (controller_present && signal->prediction_used)
+                until = orchestra_forecast_until_v10(signal->published_ns,
+                    signal->expires_ns, controller->prediction_horizon_ns);
+            if (now >= until)
+                signal_reason = BRIDGE_FALLBACK_SIGNAL_STALE;
+            else {
+                out->prediction_expires_ns = until;
+                accepted_signal = 1;
+            }
         }
     }
     orchestra_coord_record_signal(
@@ -207,7 +212,6 @@ static ORCHESTRA_NOINLINE int orchestra_read_runtime_state(
         out->prediction_generation = signal->prediction_used ?
             signal->sequence : 0;
         out->prediction_published_ns = signal->published_ns;
-        out->prediction_expires_ns = signal->expires_ns;
         out->prediction_model_version = signal->source_id;
         out->flags |= ORCHESTRA_RUNTIME_V8_F_CONTROLLER_VALID;
         if (signal->prediction_used) {

@@ -1,4 +1,4 @@
-# ORCHESTRA-OS live hardware test RC4
+# ORCHESTRA-OS live hardware test RC5
 
 This builds a disposable amd64 Linux environment for scheduler experiments.
 It starts with sched_ext disabled and offers three opt-in kernel trials.
@@ -24,7 +24,7 @@ mkdir -p "$build/src/orchestra"
 git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
 cd "$build"
 bash rebuild
-sha256sum out/ORCHESTRA-OS-RC4-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC5-amd64.iso
 ```
 
 The standalone kit already has the build layout. Run `bash rebuild` in a

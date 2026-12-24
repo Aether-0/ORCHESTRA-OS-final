@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import subprocess as sp,sys,pathlib,time,os,shutil
 P=pathlib.Path
-image=P('out/ORCHESTRA-OS-RC4-amd64.iso')
+image=P('out/ORCHESTRA-OS-RC5-amd64.iso')
 fw=sys.argv[1]
 mode=sys.argv[2]
 actions=sys.argv[3] if len(sys.argv)>3 else '1'

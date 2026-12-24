@@ -103,6 +103,14 @@ static __always_inline uint64_t orchestra_controller_deadline_v10(
     return ORCHESTRA_U64_MAX - now < duration ? ORCHESTRA_U64_MAX : now + duration;
 }
 
+/* Retaining a signal does not extend the forecast it carries. */
+static __always_inline uint64_t orchestra_forecast_until_v10(
+    uint64_t published, uint64_t expires, uint64_t horizon)
+{
+    uint64_t until = orchestra_controller_deadline_v10(published, horizon);
+    return until < expires ? until : expires;
+}
+
 /* Pure actuator transition helpers are shared with deterministic userspace
  * contract tests.  The BPF controller wraps these transitions with map locks
  * and publication logic, but the bound/step semantics are ABI-level behavior. */
@@ -648,7 +656,9 @@ static __always_inline int orchestra_controller_publish_staging(
     controller->previous_good_generation = previous_generation;
     controller->controller_epoch = epoch;
     controller->flags &= ~(ORCHESTRA_CONTROLLER_F_STAGING |
-                           ORCHESTRA_CONTROLLER_F_RECOVERING);
+                           ORCHESTRA_CONTROLLER_F_RECOVERING |
+                           ORCHESTRA_CONTROLLER_F_SATURATED |
+                           ORCHESTRA_CONTROLLER_F_ROLLBACK);
     if (state == ORCHESTRA_CTRL_RECOVERY)
         controller->flags |= ORCHESTRA_CONTROLLER_F_RECOVERING;
     if (state == ORCHESTRA_CTRL_SATURATED)
@@ -677,6 +687,8 @@ static __always_inline void orchestra_controller_rollback_locked(
     orchestra_controller_copy_bank(&controller->staging,
                                    &controller->previous_good);
     controller->staging.state = ORCHESTRA_CTRL_ROLLBACK;
+    controller->staging.last_window_generation = metrics->window_generation;
+    controller->staging.last_q_permille = metrics->q_permille;
     controller->staging.generation = next_generation;
     orchestra_controller_copy_bank(&controller->active,
                                    &controller->staging);
@@ -688,11 +700,13 @@ static __always_inline void orchestra_controller_rollback_locked(
     controller->active_deficit_class = metrics->deficit_class;
     controller->active_severity = metrics->deficit_severity;
     controller->active_persistence = metrics->deficit_persistence;
-    controller->staging.last_window_generation = metrics->window_generation;
-    controller->staging.last_q_permille = metrics->q_permille;
+    controller->last_q_permille = metrics->q_permille;
+    controller->last_update_ns = now;
     controller->flags |= ORCHESTRA_CONTROLLER_F_ROLLBACK;
     controller->flags &= ~(ORCHESTRA_CONTROLLER_F_EVALUATING |
-                           ORCHESTRA_CONTROLLER_F_STAGING);
+                           ORCHESTRA_CONTROLLER_F_STAGING |
+                           ORCHESTRA_CONTROLLER_F_RECOVERING |
+                           ORCHESTRA_CONTROLLER_F_SATURATED);
     controller->rollback_count++;
     controller->cooldown_until_ns = orchestra_controller_deadline_v10(
         now, ORCHESTRA_CONTROLLER_COOLDOWN_NS);
@@ -786,7 +800,9 @@ static ORCHESTRA_COORD_NOINLINE void orchestra_controller_update_from_coord(
         bpf_spin_unlock(&controller->lock);
         return;
     }
-    if (controller->next_update_ns != 0 && now < controller->next_update_ns) {
+    /* Never replace a baseline or rollback bank during evaluation. */
+    if ((controller->next_update_ns && now < controller->next_update_ns) ||
+        (controller->evaluation_until_ns && now < controller->evaluation_until_ns)) {
         controller->last_q_permille = metrics->q_permille;
         controller->active.last_window_generation = metrics->window_generation;
         bpf_spin_unlock(&controller->lock);
@@ -857,7 +873,9 @@ static ORCHESTRA_COORD_NOINLINE void orchestra_controller_update_from_coord(
         state = controller->active_state;
         if (state == ORCHESTRA_CTRL_NORMAL && persistence >= 2u)
             state = ORCHESTRA_CTRL_DEGRADED;
-        if (state == ORCHESTRA_CTRL_ROLLBACK)
+        /* Count an isolated workload transition before retuning. */
+        if (state == ORCHESTRA_CTRL_ROLLBACK ||
+            (state == ORCHESTRA_CTRL_NORMAL && persistence == 1u))
             no_op = 1;
         else {
             changed = orchestra_controller_publish_staging(

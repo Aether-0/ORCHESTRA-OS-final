@@ -1,10 +1,10 @@
-ORCHESTRA-OS  /  Live hardware test RC 04  /  amd64  /  2026-12-24
+ORCHESTRA-OS  /  Live hardware test RC 05  /  amd64  /  2026-12-24
 ==================================================================
 
 Offline test environment based on Debian 13 packages, Linux 7.3.4
 from Debian backports, BusyBox and GRUB. This is a custom test image.
-ORCHESTRA-OS-final main c9b674515d68cf76a5d833ca93c34b3560453785
-plus the RC4 changes in source/.
+ORCHESTRA-OS-final main 27de129afef1dc23c502eb12002a6ffe45295012
+plus the RC5 changes in src/orchestra/.
 
 Use a spare 64-bit Intel or AMD PC with at least 2 GiB of RAM and a wired
 keyboard. Write the complete ISO as a raw disk image to a disposable USB
@@ -23,12 +23,15 @@ There is no login prompt. Keep physical access to this test machine limited.
 3  Compare nice 0 against +5 and +19 on one CPU for three seconds per pair.
    Both tasks must run. The nice 0 shares should be near 75% and 99%.
    The two schedulers must agree within five percentage points.
-4  Run ORCHESTRA adaptive with a four-worker signal stream.
-5  Run the original ORCHESTRA dispatch mode with the same workload.
+4  Experimental. Run ORCHESTRA adaptive with a four-worker signal stream.
+5  Experimental. Run the original ORCHESTRA dispatch mode with the same workload.
    Options 3 to 5 require typing yes. Each temporarily switches the entire
    live system. The console checks scheduler ownership, runs a short test,
    unloads it and checks disabled state and pin cleanup. A kernel fault
-   can still freeze or restart the computer. Stop on FAIL or STOP.
+   can still freeze or restart the computer. Stop on WARN, FAIL or STOP.
+   On a first hardware run, stop after option 3. Options 4 and 5 still
+   have open timing failures in emulation. Record any rollback, controller
+   state and per-action match counts along with the frame totals.
 
 L  Show recent measurements. Photograph the results for later review.
 D  Review kernel and loader diagnostics.

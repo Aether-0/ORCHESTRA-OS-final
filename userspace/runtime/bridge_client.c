@@ -165,6 +165,35 @@ bool kernel_bridge_start(kernel_bridge_session_t *session,
     return true;
 }
 
+bool kernel_bridge_prepare(kernel_bridge_session_t *session,
+                           const worker_block_t *workers,
+                           const pid_t pids[MAX_WORKERS]) {
+    if (!session->active || session->next_sequence != 1 ||
+        workers->worker_count < 1 || workers->worker_count > MAX_WORKERS)
+        return false;
+    for (int i = 0; i < workers->worker_count; i++) {
+        if (atomic_load(&workers->worker[i].exempt_rt)) continue;
+        if (pids[i] <= 0) return false;
+        struct bridge_stream_request req = {
+            .magic = BRIDGE_STREAM_MAGIC, .abi_version = ORCHESTRA_ABI_VERSION,
+            .value_size = sizeof(req), .sequence = session->next_sequence++,
+            .stream_flags = BRIDGE_STREAM_F_SESSION | BRIDGE_STREAM_F_PREPARE,
+            .target_tid = (uint32_t)pids[i]
+        };
+        struct bridge_stream_response res;
+        if (!fd_write_full(session->request_fd, &req, sizeof(req)) ||
+            !fd_read_full(session->response_fd, &res, sizeof(res)) ||
+            res.magic != BRIDGE_STREAM_MAGIC || res.abi_version != ORCHESTRA_ABI_VERSION ||
+            res.value_size != sizeof(res) || res.sequence != req.sequence ||
+            res.status || res.generation) {
+            fprintf(stderr, "Bridge preparation failed for worker %d\n", i);
+            return false;
+        }
+    }
+    session->prepared = true;
+    return true;
+}
+
 bool kernel_bridge_stop(kernel_bridge_session_t *session) {
     int status;
 
@@ -195,6 +224,16 @@ static uint32_t signal_permille(double value) {
     if (!isfinite(value) || value <= 0.0) return 0;
     if (value >= 1.0) return BRIDGE_SIGNAL_SCALE;
     return (uint32_t)llround(value * (double)BRIDGE_SIGNAL_SCALE);
+}
+
+/* Prepared sleepers share one absolute limit from sampling. The controller
+ * still caps actual deferral. Never renew it after a delay or retry. */
+static uint64_t frame_sleep_deadline(const signal_payload_t *signal) {
+    uint64_t tick_ns = signal->max_age_ns / FRAME_MAX_AGE_MULTIPLIER;
+    uint64_t budget = tick_ns - tick_ns / 5u;
+    if (budget > UINT64_C(80000000)) budget = UINT64_C(80000000);
+    if (!budget || signal->monotonic_ns > UINT64_MAX - budget) return 0;
+    return signal->monotonic_ns + budget;
 }
 
 static bool prepare_bridge_request(kernel_bridge_session_t *session,
@@ -258,7 +297,9 @@ static bool prepare_bridge_request(kernel_bridge_session_t *session,
         wire_action = ORCHESTRA_ACTION_RUN;
     request.action = wire_action;
     if (snapshot->action == ACT_SLEEP) {
-        request.not_before_ns = now + UINT64_C(35000000);
+        request.not_before_ns = session->prepared && signal ?
+            frame_sleep_deadline(signal) : now + UINT64_C(35000000);
+        if (!request.not_before_ns) return false;
     } else if (snapshot->action == ACT_THROTTLE) {
         request.throttle_period_ns = UINT64_C(27000000);
         request.throttle_budget_ns = UINT64_C(2000000);
@@ -346,9 +387,8 @@ bool publish_kernel_decisions(kernel_bridge_session_t *session,
         size_t count = 0;
         for (; i < workers->worker_count && count < batch_limit; ++i) {
             if (decisions[i].exempt_rt) continue;
-            /* The absolute 35 ms sleep starts at submission. Do not queue
-             * it behind another map update or renew it after submission. */
-            if (count && decisions[i].action == ACT_SLEEP) break;
+            /* Legacy sleepers have individual 35 ms submission deadlines. */
+            if (!session->prepared && count && decisions[i].action == ACT_SLEEP) break;
             if (!prepare_bridge_request(session, &requests[count], pids[i], i,
                     &decisions[i], signal, metrics, !signal_published, true,
                     frame_max_age_ns,

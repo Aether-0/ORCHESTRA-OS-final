@@ -115,6 +115,15 @@ static void test_controller_actuation_and_rollback(void)
         metrics.window_generation = window;
         clock_ns += ORCHESTRA_CONTROLLER_DEFAULT_PERIOD_NS;
         orchestra_controller_update_from_coord(clock_ns, &metrics);
+        if (window == 1) {
+            assert(mock_controller.active_generation == 1);
+            assert(mock_controller.active_persistence == 1);
+            assert(!(mock_controller.flags & ORCHESTRA_CONTROLLER_F_EVALUATING));
+        } else {
+            /* The third update is inside the second update's evaluation. */
+            assert(mock_controller.active_generation == 2);
+            assert(mock_controller.previous_good_generation == 1);
+        }
     }
     assert(mock_controller.active.actuators[
         ORCH_ACTUATOR_PREDICTION_CONFIDENCE].current_value > old_confidence);
@@ -125,6 +134,9 @@ static void test_controller_actuation_and_rollback(void)
     orchestra_controller_update_from_coord(clock_ns, &metrics);
     assert(mock_controller.active_state == ORCHESTRA_CTRL_ROLLBACK);
     assert(mock_controller.rollback_count == 1);
+    assert(mock_controller.active.last_window_generation == metrics.window_generation);
+    assert(mock_controller.active.last_q_permille == metrics.q_permille);
+    assert(mock_controller.last_q_permille == metrics.q_permille);
     assert(mock_telemetry.rollback_count == 1);
     uint64_t generation = mock_controller.active_generation;
     metrics.window_generation++;
@@ -165,6 +177,29 @@ int main(void)
     for (uint32_t i = 0; i < ORCHESTRA_ACTION_COUNT; ++i)
         assert(counters[i] == 1);
     assert(counters[ORCHESTRA_ACTION_COUNT] == 0);
+    reset();
+    assert(orchestra_forecast_until_v10(10, 310, 100) == 110);
+    assert(orchestra_forecast_until_v10(10, 50, 100) == 50);
+    assert(orchestra_forecast_until_v10(UINT64_MAX-2, UINT64_MAX, 5) == UINT64_MAX);
+    assert(orchestra_coord_window_duration_ns() == ORCHESTRA_CONTROLLER_DEFAULT_PERIOD_NS);
+    orchestra_coord_record_signal(1, 0, 0, 500, 0, 0,
+        clock_ns, clock_ns + ORCHESTRA_COORD_DEFAULT_WINDOW_NS, 1);
+    uint32_t key = orchestra_coord_key(ORCHESTRA_COORD_GLOBAL_DOMAIN_SLOT,
+        clock_ns / ORCHESTRA_COORD_DEFAULT_WINDOW_NS);
+    clock_ns += ORCHESTRA_COORD_DEFAULT_WINDOW_NS;
+    orchestra_coord_finalize_global_live(clock_ns);
+    assert(windows[key].s1_permille == 1000 && !windows[key].prediction_valid_count);
+    assert(mock_controller.last_update_ns == 0);
+    assert(mock_controller.active_generation == 1);
+    /* A rejected signal still contributes zero. */
+    struct orchestra_coordination_state_v10 sample = {0};
+    orchestra_coord_record_signal_one(&sample, 1, 0, 0, 500, 0, 0, clock_ns, clock_ns + 10, 1);
+    orchestra_coord_record_signal_one(&sample, 0, 1, 0, 0, 0, 0, clock_ns, clock_ns, 1);
+    orchestra_coord_finalize_locked(&sample, NULL);
+    assert(sample.s1_permille == 500);
+    orchestra_coord_record_signal_one(&sample, 1, 0, 800, 500, 500, 1, clock_ns, clock_ns + 10, 2);
+    orchestra_coord_finalize_locked(&sample, NULL);
+    assert(sample.prediction_valid_count == 1 && sample.s1_permille == 725);
     test_window_scoring_and_reuse();
     test_controller_actuation_and_rollback();
     puts("PASS BPF-branch window reuse, arithmetic, actuation and rollback");

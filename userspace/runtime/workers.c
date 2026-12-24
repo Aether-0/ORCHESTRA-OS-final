@@ -80,7 +80,11 @@ static action_t bridge_evaluation_action(const double qtable[QTABLE_SIZE],
          controller == CONTROL_STATE_RECOVERY) &&
         llround(frame->cpu_now * 1000.0) >= ORCHESTRA_DEFAULT_YIELD_PERMILLE)
         candidates[n++] = ACT_YIELD;
-    return candidates[(int)(rng_uniform(rng) * n) % n];
+    /* With no learned preference, follow the measured signal consistently.
+     * Random per-tick choices create transitions under constant demand. */
+    for (int i = 0; i < n; ++i)
+        if ((uint32_t)candidates[i] == frame->directive) return candidates[i];
+    return ACT_RUN;
 }
 
 static action_t epsilon_greedy(const double qtable[QTABLE_SIZE], int state,
@@ -168,6 +172,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
     uint64_t last_rejected_sequence = 0;
     int last_state = 0;
     action_t last_action = ACT_SLEEP;
+    uint32_t prior_hint = ACT_RUN;
     bool have_transition = false;
     signal_payload_t last_good = {0};
     bool have_last_good = false;
@@ -226,7 +231,14 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                     proposed = epsilon_greedy(ws->qtable, current_state,
                                               epsilon_for_sequence(frame.sequence), &rng);
                 } else if (kernel && atomic_load(&bus->policy_mode) == POLICY_MODE_EVALUATE) {
-                    proposed = bridge_evaluation_action(ws->qtable, current_state, &frame,
+                    /* Require two consecutive idle hints for an untrained
+                     * SLEEP. A learned row always retains precedence. */
+                    signal_payload_t stable = frame;
+                    if (frame.directive == ACT_SLEEP &&
+                        (prior_hint != ACT_SLEEP || transition_sequence + 1 != frame.sequence))
+                        stable.directive = ACT_RUN;
+                    prior_hint = frame.directive;
+                    proposed = bridge_evaluation_action(ws->qtable, current_state, &stable,
                                                        atomic_load(&bus->controller_state), &rng);
                 } else {
                     proposed = greedy_action(ws->qtable, current_state, &rng);
@@ -250,7 +262,8 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                 last_rejected_sequence = frame.sequence;
             }
             sleep_ms(2);
-        } else if (frame_result == FRAME_NO_NEW && kernel) {
+        } else if (frame_result == FRAME_NO_NEW &&
+                   (kernel || (have_last_good && !atomic_load(&ws->fallback_active)))) {
             /* A parked bridge worker should not repeatedly enqueue itself
              * during the next map update. Keep the expiry check live. */
             uint64_t until = monotonic_ns() + UINT64_C(100000000);
