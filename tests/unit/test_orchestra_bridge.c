@@ -463,8 +463,71 @@ static void test_signal_context_transition(void)
     assert(!same_policy_context(&control, &frame));
 }
 
+static void test_stream_reads(void)
+{
+    struct bridge_stream_request sent[3] = {
+        { .sequence = 1 }, { .sequence = 2 }, { .sequence = 3 }
+    }, got = {0};
+    struct stream_input in = {0};
+    int fd[2];
+
+    assert(pipe(fd) == 0);
+    /* Read two requests and half the third in one burst. */
+    size_t tail = sizeof(got) / 2;
+    assert(write_full(fd[1], sent, sizeof(sent) - tail));
+    assert(read_request(fd[0], &in, &got, true) == 1 && got.sequence == 1);
+    assert(in.used - in.offset == 2 * sizeof(got) - tail);
+    assert(read_request(fd[0], &in, &got, true) == 1 && got.sequence == 2);
+    assert(write_full(fd[1], (unsigned char *)sent + sizeof(sent) - tail, tail));
+    assert(read_request(fd[0], &in, &got, true) == 1 && got.sequence == 3);
+    assert(write_full(fd[1], sent, sizeof(got)));
+    assert(read_request(fd[0], &in, &got, true) == 1 && got.sequence == 1);
+    close(fd[1]);
+    assert(read_request(fd[0], &in, &got, true) == 0);
+    close(fd[0]);
+
+    assert(pipe(fd) == 0);
+    assert(write_full(fd[1], sent, sizeof(got) + 1));
+    close(fd[1]);
+    assert(read_request(fd[0], &in, &got, false) == 1 && in.offset == in.used);
+    assert(read_request(fd[0], &in, &got, false) == -1);
+    close(fd[0]);
+}
+
+static void test_fresh_scheduler_state(void)
+{
+    FILE *state = tmpfile(), *ops = tmpfile();
+    assert(state && ops);
+    struct scheduler_files files = { .state = dup(fileno(state)), .ops = dup(fileno(ops)) };
+    assert(files.state >= 0 && files.ops >= 0);
+    assert(!scheduler_current(&files));
+    assert(write_full(files.state, "enabled\n", 8));
+    assert(write_full(files.ops, BRIDGE_OPS_NAME "\n", sizeof(BRIDGE_OPS_NAME)));
+    assert(scheduler_current(&files));
+    assert(pwrite(files.state, "disabled\n", 9, 0) == 9);
+    assert(!scheduler_current(&files));
+    assert(ftruncate(files.state, 8) == 0 && pwrite(files.state, "enabled\n", 8, 0) == 8);
+    assert(scheduler_current(&files));
+    assert(pwrite(files.ops, "X", 1, 0) == 1);
+    assert(!scheduler_current(&files));
+    assert(pwrite(files.ops, BRIDGE_OPS_NAME, 1, 0) == 1);
+    assert(ftruncate(files.ops, sizeof(BRIDGE_OPS_NAME) - 1) == 0);
+    assert(!scheduler_current(&files));
+    scheduler_files_close(&files);
+    assert(!scheduler_current(&files));
+    fclose(state);
+    fclose(ops);
+}
+
 int main(void)
 {
+    assert(stream_must_stop(5, 0, EXIT_ARGS));
+    assert(stream_must_stop(-1, BRIDGE_STREAM_F_SESSION, EXIT_ARGS));
+    assert(!stream_must_stop(-1, 0, EXIT_ARGS));
+    assert(!stream_must_stop(5, BRIDGE_STREAM_F_SESSION, EXIT_OK));
+    assert(!stream_must_stop(5, BRIDGE_STREAM_F_SESSION, BRIDGE_STREAM_SLEEP_ELAPSED));
+    test_stream_reads();
+    test_fresh_scheduler_state();
     struct bridge_stream_request r = {
         .magic = BRIDGE_STREAM_MAGIC, .abi_version = ORCHESTRA_ABI_VERSION,
         .value_size = sizeof(r), .target_tid = 1, .sequence = 1,

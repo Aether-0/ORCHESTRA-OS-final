@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <linux/bpf.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -306,7 +307,50 @@ static bool service_matches(const struct bpf_object *obj)
            task == (ORCHESTRA_FAIR != 0) && stats == (ORCHESTRA_FAIR != 0);
 }
 
-static int load_scheduler(const char *object_path)
+/* A live trial keeps the only link reference in this process. The
+ * controlling shell owns the write end. Close, unexpected data and a
+ * hard time limit all end the trial. Never pin a trial link. */
+static int await_trial_end(void)
+{
+    struct pollfd control = { .fd = STDIN_FILENO, .events = POLLIN };
+    if (!scheduler_owned())
+        return -EPROTO;
+    if (puts("TRIAL READY") == EOF || fflush(stdout) != 0)
+        return -EIO;
+    int rc = poll(&control, 1, 45000);
+    if (rc < 0)
+        return -errno;
+    if (!rc)
+        return -ETIMEDOUT;
+    return control.revents == POLLHUP ? 0 : -ECANCELED;
+}
+
+static int finish_trial(struct bpf_link *link, const struct stat *pins,
+                        size_t count, int outcome)
+{
+    int err = bpf_link__destroy(link);
+    for (unsigned int i = 0; i < 200 && !scheduler_disabled(); ++i)
+        usleep(10000);
+    if (!scheduler_disabled() || !pin_path_absent(LINK_PATH))
+        return -EBUSY;
+    /* Only remove the exact pins created before this attachment. */
+    for (size_t i = 0; i < count; ++i) {
+        struct stat st;
+        if (lstat(map_specs[i].path, &st) ||
+            !S_ISREG(st.st_mode) || st.st_dev != pins[i].st_dev ||
+            st.st_ino != pins[i].st_ino)
+            return -ESTALE;
+    }
+    unlink_created(count);
+    if (rmdir(PIN_DIR))
+        return -errno;
+    if (err)
+        return err;
+    puts("TRIAL DETACHED");
+    return outcome;
+}
+
+static int load_scheduler(const char *object_path, bool trial)
 {
     struct bpf_object *object = NULL;
     struct bpf_link *link = NULL;
@@ -314,7 +358,15 @@ static int load_scheduler(const char *object_path)
     struct bpf_map *map;
     size_t pinned = 0;
     bool link_pinned = false;
+    struct stat pins[sizeof(map_specs) / sizeof(map_specs[0])];
     int err;
+
+    if (trial) {
+        struct stat control;
+        if (fstat(STDIN_FILENO, &control) || !S_ISFIFO(control.st_mode) ||
+            !scheduler_disabled())
+            return -EINVAL;
+    }
 
     if (geteuid() != 0)
         return -EPERM;
@@ -378,6 +430,17 @@ static int load_scheduler(const char *object_path)
         if (err)
             goto out;
         pinned++;
+        if (trial && lstat(map_specs[i].path, &pins[i])) {
+            err = -errno;
+            goto out;
+        }
+    }
+    if (trial) {
+        struct pollfd control = { .fd = STDIN_FILENO, .events = POLLIN };
+        if (poll(&control, 1, 0) != 0 || !scheduler_disabled()) {
+            err = -ECANCELED;
+            goto out;
+        }
     }
 
     link = bpf_map__attach_struct_ops(ops_map);
@@ -385,6 +448,12 @@ static int load_scheduler(const char *object_path)
     if (err) {
         link = NULL;
         goto out;
+    }
+    if (trial) {
+        int outcome = await_trial_end();
+        err = finish_trial(link, pins, pinned, outcome);
+        bpf_object__close(object);
+        return err;
     }
     err = bpf_link__pin(link, LINK_PATH);
     if (err)
@@ -513,11 +582,13 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 3 && strcmp(argv[1], "--load") == 0)
-        err = load_scheduler(argv[2]);
+        err = load_scheduler(argv[2], false);
+    else if (argc == 3 && strcmp(argv[1], "--trial") == 0)
+        err = load_scheduler(argv[2], true);
     else if (argc == 2 && strcmp(argv[1], "--unload") == 0)
         err = unload_scheduler();
     else {
-        fprintf(stderr, "usage: %s --load BPF_OBJECT [--require-cgroup-cpu] | --unload | --capabilities\n", argv[0]);
+        fprintf(stderr, "usage: %s --load BPF_OBJECT [--require-cgroup-cpu] | --trial BPF_OBJECT <FIFO | --unload | --capabilities\n", argv[0]);
         return 2;
     }
     if (err) {

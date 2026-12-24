@@ -280,7 +280,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                                    FALLBACK_REASON_NONE,
                                    frame.sequence);
 
-            if (kernel) signal_runtime_event(&workers->progress_event);
+            if (kernel) signal_bridge_progress(workers, frame.sequence, false);
             last_state = current_state;
             last_action = proposed;
             have_transition = true;
@@ -375,7 +375,8 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
             }
             record_worker_action_observation(ws, &observation,
                                              action_snapshot.accepted_sequence);
-            signal_runtime_event(&workers->progress_event);
+            if (kernel) signal_bridge_progress(workers, action_snapshot.accepted_sequence, true);
+            else signal_runtime_event(&workers->progress_event);
             if (observation.fatal_process_state) {
                 /* The worker's signal bus is read-only. Only the parent
                  * can stop its siblings or decide to persist a policy. */

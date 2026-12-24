@@ -25,6 +25,28 @@ void signal_runtime_event(_Atomic uint32_t *word) {
     (void)syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 }
 
+/* A small group publishes two waves of progress per tick. A separate
+ * wake for every member repeatedly preempts the rest of the group. The
+ * acquire/release increments order all preceding publications before the
+ * final scan. Sequence reads are wake hints only. The parent verifies
+ * every complete snapshot and retains its absolute timeout. */
+void signal_bridge_progress(worker_block_t *workers, uint64_t sequence, bool completed) {
+    if (!sequence || workers->worker_count > 8 || workers->rt_exempt_count) {
+        signal_runtime_event(&workers->progress_event);
+        return;
+    }
+    atomic_fetch_add_explicit(&workers->progress_event, 1u, memory_order_acq_rel);
+    for (int i = 0; i < workers->worker_count; ++i) {
+        worker_state_t *w = &workers->worker[i];
+        if (!atomic_load_explicit(&w->alive, memory_order_acquire)) break;
+        uint64_t observed = completed
+            ? atomic_load_explicit(&w->action_sequence, memory_order_acquire)
+            : atomic_load_explicit(&w->accepted_sequence, memory_order_acquire);
+        if (observed < sequence) return;
+    }
+    (void)syscall(SYS_futex, &workers->progress_event, FUTEX_WAKE, 1, NULL, NULL, 0);
+}
+
 void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
                         uint64_t deadline_ns) {
     uint64_t now = monotonic_ns();

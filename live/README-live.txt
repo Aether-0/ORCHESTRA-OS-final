@@ -1,10 +1,10 @@
-ORCHESTRA-OS  /  Live hardware test RC 05  /  amd64  /  2026-12-24
+ORCHESTRA-OS  /  Live hardware test RC 06  /  amd64  /  2026-12-25
 ==================================================================
 
 Offline test environment based on Debian 13 packages, Linux 7.3.4
 from Debian backports, BusyBox and GRUB. This is a custom test image.
 ORCHESTRA-OS-final main 27de129afef1dc23c502eb12002a6ffe45295012
-plus the RC5 changes in src/orchestra/.
+plus the RC6 changes in src/orchestra/.
 
 Use a spare 64-bit Intel or AMD PC with at least 2 GiB of RAM and a wired
 keyboard. Write the complete ISO as a raw disk image to a disposable USB
@@ -29,10 +29,16 @@ There is no login prompt. Keep physical access to this test machine limited.
    live system. The console checks scheduler ownership, runs a short test,
    unloads it and checks disabled state and pin cleanup. A kernel fault
    can still freeze or restart the computer. Stop on WARN, FAIL or STOP.
+   Closing the control pipe releases the scheduler. The loader also
+   limits the attached test to 45 seconds after it reports ready.
+   If the loader dies, leftover map pins can block testing until reboot.
    On a first hardware run, stop after option 3. Options 4 and 5 still
    have open timing failures in emulation. Record any rollback, controller
    state and per-action match counts along with the frame totals.
 
+T  Latest timing report. Look for 30 frames and zero ticks over 100 ms.
+   The six stage peaks can come from different ticks. Do not add them.
+   A late tick can warn even when all worker acknowledgments arrived.
 L  Show recent measurements. Photograph the results for later review.
 D  Review kernel and loader diagnostics.
 Q  Power off. Remove the stick after shutdown. Results disappear.
@@ -53,7 +59,7 @@ publication warnings require a repeat. A failed CSV stays failed even
 when the kernel shows execution. One generation can show several actions.
 A PASS checks the lifecycle only. It cannot prove an exact delay, a migration
 for every request or a sustained service guarantee. If timing or worker
-acks are incomplete, repeat the test. A run matching only RUN also warns. Capture L and D before shutdown.
+acks are incomplete, repeat the test. A run matching only RUN also warns. Capture L, T and D before shutdown.
 No cgroup CPU control, hard real-time or suspend/resume validation.
 Use the second GRUB entry for verbose kernel messages and the third for
 a 115200 8N1 serial terminal. No graphics acceleration or Wi-Fi is needed.

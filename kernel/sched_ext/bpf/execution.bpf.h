@@ -7,9 +7,6 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
 {
     struct orchestra_task_identity id = task_identity(p);
     struct bridge_task_state *state = get_task_state(&id, 0);
-    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
-    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
-    struct orchestra_task_diag_v8 *diag = get_task_diag_v8(&id, 0);
     struct bridge_telemetry *tel = global_tel();
     uint64_t now = bpf_ktime_get_ns();
     uint64_t telemetry_generation = 0;
@@ -27,7 +24,12 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
 #endif
     if (tel)
         tel_inc(&tel->running_count);
-    if (!state || !task_tel)
+    /* Ordinary tasks still receive fair accounting. Avoid three
+     * admission-specific map lookups on each untracked switch. */
+    if (!state)
+        return;
+    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
+    if (!task_tel)
         return;
     bpf_spin_lock(&state->lock);
     int stream = (state->flags & BRIDGE_TASK_F_STREAM) != 0;
@@ -41,6 +43,8 @@ void BPF_STRUCT_OPS(orchestra_sched_running, struct task_struct *p)
     bpf_spin_unlock(&task_tel->lock);
     if (!state_generation || state_generation != telemetry_generation)
         return;
+    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
+    struct orchestra_task_diag_v8 *diag = get_task_diag_v8(&id, 0);
     if (hot) {
         bpf_spin_lock(&hot->lock);
         hot->flags |= ORCHESTRA_TASK_V8_F_RUNNING;
@@ -140,8 +144,6 @@ void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
 {
     struct orchestra_task_identity id = task_identity(p);
     struct bridge_task_state *state = get_task_state(&id, 0);
-    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
-    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
     struct bridge_telemetry *tel = global_tel();
     uint64_t now = bpf_ktime_get_ns();
     uint64_t delta = 0;
@@ -169,6 +171,8 @@ void BPF_STRUCT_OPS(orchestra_sched_stopping, struct task_struct *p,
     state->running_since_ns = 0;
     state->flags &= ~BRIDGE_TASK_F_RUNNING;
     bpf_spin_unlock(&state->lock);
+    struct bridge_task_telemetry *task_tel = get_task_tel(&id, 0);
+    struct orchestra_task_hot_v8 *hot = get_task_hot_v8(&id, 0);
     if (hot) {
         bpf_spin_lock(&hot->lock);
         hot->flags &= ~ORCHESTRA_TASK_V8_F_RUNNING;

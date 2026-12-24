@@ -7,6 +7,7 @@
 /* These words only notify. Consumers must recheck the authoritative
  * sequence and its verified payload even after a successful wake. */
 void signal_runtime_event(_Atomic uint32_t *word);
+void signal_bridge_progress(worker_block_t *workers, uint64_t sequence, bool completed);
 void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
                         uint64_t deadline_ns);
 

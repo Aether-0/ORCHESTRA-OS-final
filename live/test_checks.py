@@ -127,4 +127,25 @@ for broken in (obs.replace(" 8 8 8 8 ", " 8 8 9 8 ", 1),
                obs.replace(" 0 0 0 3", " 0 1 0 3", 1), obs.replace(" 4081 ", " 4082 ", 1),
                obs.replace(" 0 0 0 3", " 0 0 0 1", 1)):
     run("proof.awk", [status, broken, throttled], 1, frames=30)
+# Use the exact timing program from the console with the selected awk.
+timing = (root / "lab").read_text().split("timing() {", 1)[1].split("'", 2)[1]
+samples = "".join(
+    f"TIMING seq={i} wake_us=1 publish_us=2 decide_us=3 bridge_us=4 collect_us=5 finish_us=6\n"
+    for i in range(1, 31))
+with TemporaryDirectory() as temp:
+    program = Path(temp) / "timing.awk"
+    program.write_text(timing)
+    run(program, [samples], 0, tag="trial", contains=["30 frames", "peak 21 us", "over 100 ms 0"])
+    run(program, [samples.replace("wake_us=1", "wake_us=99980", 1)], 0, tag="trial",
+        contains=["peak 100000 us", "over 100 ms 0"])
+    run(program, [samples.replace("wake_us=1", "wake_us=99981", 1)], 2, tag="trial",
+        contains=["peak 100001 us", "over 100 ms 1"])
+    run(program, [samples.replace("wake_us=1", "wake_us=90000", 1).replace(
+        "seq=2 wake_us=1 publish_us=2", "seq=2 wake_us=1 publish_us=90000")],
+        0, tag="trial", contains=["peak 90020 us", "publish 90000"])
+    run(program, [samples.split("TIMING seq=30")[0]], 2, tag="trial")
+    for malformed in ("", samples.replace("seq=2 ", "seq=1 "), samples.replace(
+            "bridge_us=4", "bridge_us=-1"), samples.replace("finish_us=6", "wrong=6"),
+            samples.replace("wake_us=1 ", "")):
+        run(program, [malformed], 1, tag="trial", contains=["timing unavailable or invalid"])
 print(f"PASS {total} live trace and execution checks using {' '.join(awk)}")

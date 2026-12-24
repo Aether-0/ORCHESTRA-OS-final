@@ -92,7 +92,7 @@ int publish_directive(const struct options *opts,
     bool elapsed = false;
     int result = EXIT_PUB_FAIL;
 
-    if (!scheduler_loaded()) {
+    if (!scheduler_current(opts->session_owner)) {
         fprintf(stderr, "the active scheduler is not %s\n", BRIDGE_OPS_NAME);
         return EXIT_NO_SCHED;
     }
@@ -365,7 +365,7 @@ int publish_signal(const struct options *opts)
     int lock_fd = -1;
     int result = EXIT_PUB_FAIL;
 
-    if (!scheduler_loaded()) {
+    if (!scheduler_current(opts->session_owner)) {
         fprintf(stderr, "the active scheduler is not %s\n", BRIDGE_OPS_NAME);
         return EXIT_NO_SCHED;
     }

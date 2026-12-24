@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include <inttypes.h>
+#include <string.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -234,6 +235,50 @@ bool scheduler_loaded(void)
            read_text_file("/sys/kernel/sched_ext/root/ops", ops, sizeof(ops)) &&
            (strcmp(ops, BRIDGE_OPS_NAME) == 0 ||
             strcmp(ops, BRIDGE_LEGACY_OPS_NAME) == 0);
+}
+
+/* Keep references to the original sysfs objects for a prepared stream.
+ * Read fresh contents at offset zero on every check. A detached object,
+ * a missing file or a short read must not use the last observed state. */
+void scheduler_files_close(struct scheduler_files *files)
+{
+    if (files->state >= 0) close(files->state);
+    if (files->ops >= 0) close(files->ops);
+    files->state = files->ops = -1;
+}
+
+static bool owner_field(int fd, char *out, size_t size)
+{
+    ssize_t n;
+    do {
+        n = pread(fd, out, size, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n <= 1 || (size_t)n >= size || out[n - 1] != '\n' ||
+        memchr(out, '\0', (size_t)n))
+        return false;
+    out[n - 1] = '\0';
+    return true;
+}
+
+bool scheduler_current(const struct scheduler_files *files)
+{
+    char state[32], ops[64];
+    if (!files)
+        return scheduler_loaded();
+    return owner_field(files->state, state, sizeof(state)) &&
+           !strcmp(state, "enabled") &&
+           owner_field(files->ops, ops, sizeof(ops)) &&
+           (!strcmp(ops, BRIDGE_OPS_NAME) || !strcmp(ops, BRIDGE_LEGACY_OPS_NAME));
+}
+
+bool scheduler_files_open(struct scheduler_files *files)
+{
+    files->state = open("/sys/kernel/sched_ext/state", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    files->ops = open("/sys/kernel/sched_ext/root/ops", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (files->state >= 0 && files->ops >= 0 && scheduler_current(files))
+        return true;
+    scheduler_files_close(files);
+    return false;
 }
 
 static int acquire_lock_file(const char *path, int flags)

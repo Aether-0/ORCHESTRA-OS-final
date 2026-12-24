@@ -1,0 +1,59 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+. ./env
+d=recovery
+bash guest-base "$d"
+head -n 8 deadline-init >"$d/init"
+cat >>"$d/init" <<'INIT'
+cd /opt/orchestra/1
+state() { cat /sys/kernel/sched_ext/state; }
+for op in eof unexpected timeout killed; do
+  echo "BEGIN $op $(state)"
+  mkfifo /run/owner
+  ./orchestra_loader --trial "$PWD/orchestra_sched.bpf.o" </run/owner >/run/ready 2>&1 &
+  pid=$!
+  exec 7>/run/owner
+  for i in $(seq 1 130);do
+    grep -q '^TRIAL READY' /run/ready && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  echo "ACTIVE $op $(state)"
+  [ -e /sys/fs/bpf/orchestra/orchestra_sched ] && echo 'ERROR PINNED'
+  case "$op" in
+    unexpected) echo "unexpected" >&7 ;;
+    timeout) sleep 46 ;;
+    killed) kill -KILL "$pid" ;;
+  esac
+  exec 7>&-
+  wait "$pid"; echo "EXIT $op $?"
+  tail -6 /run/ready |cut -c1-155
+  sleep 1
+  echo "END $op $(state)"
+  if [ -e /sys/fs/bpf/orchestra ]; then echo "PINS $op present"; break; else echo "PINS $op removed"; fi
+  rm /run/owner
+done
+dmesg |grep -E 'sched_ext|BUG:|WARNING:' |tail -8
+poweroff -f
+INIT
+chmod 755 "$d/init"
+mkdir -p tests
+python3 pack.py "$d" >out/recovery.cpio
+zstd -qf -3 out/recovery.cpio -o out/recovery.zst
+timeout 430s qemu-system-x86_64 -L "$R/vmdata" -machine q35,accel=tcg -cpu max -smp 2 \
+    -m 2048 -display none -serial stdio -monitor none -nic none -no-reboot \
+    -kernel "$K/vmlinuz" -append "console=ttyS0,115200 loglevel=3 panic=1" \
+    -initrd out/recovery.zst | tr -d '\r' | tee tests/recovery.serial
+for line in 'ACTIVE eof enabled' 'EXIT eof 0' 'TRIAL DETACHED' 'END eof disabled' \
+    'PINS eof removed' 'ACTIVE unexpected enabled' 'EXIT unexpected 1' \
+    'END unexpected disabled' 'PINS unexpected removed' 'ACTIVE timeout enabled' \
+    'EXIT timeout 1' 'END timeout disabled' 'PINS timeout removed' \
+    'ACTIVE killed enabled' 'EXIT killed 137' 'END killed disabled' \
+    'PINS killed present'; do
+    grep -Fxq "$line" tests/recovery.serial
+done
+if grep -Eq 'ERROR PINNED|BUG:|WARNING:|Kernel panic' tests/recovery.serial; then exit 1; fi
+grep -Fq -- '--trial failed: Connection timed out' tests/recovery.serial
+grep -Fq -- '--trial failed: Operation canceled' tests/recovery.serial
+echo "PASS control loss, unexpected data, timeout and forced loader exit"

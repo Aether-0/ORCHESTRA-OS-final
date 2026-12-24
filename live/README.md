@@ -1,4 +1,4 @@
-# ORCHESTRA-OS live hardware test RC5
+# ORCHESTRA-OS live hardware test RC6
 
 This builds a disposable amd64 Linux environment for scheduler experiments.
 It starts with sched_ext disabled and offers three opt-in kernel trials.
@@ -24,7 +24,7 @@ mkdir -p "$build/src/orchestra"
 git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
 cd "$build"
 bash rebuild
-sha256sum out/ORCHESTRA-OS-RC5-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC6-amd64.iso
 ```
 
 The standalone kit already has the build layout. Run `bash rebuild` in a
@@ -34,6 +34,33 @@ has rotated a package, put the matching Debian snapshot in the cache
 and retain the digest check. Build timestamps and filesystem identifiers
 vary. Compare the kernel, initramfs contents and scheduler binaries when
 checking a separate build.
+
+## Trial lifetime and timing
+
+The console starts the loader with --trial and a private FIFO. The loader
+keeps the scheduler link open without pinning it. EOF releases the link.
+Unexpected input and a 45 second poll timeout also release it and fail
+the test. This bounds a responsive loader. A kernel freeze can still
+require a restart. The console checks the owner and enable sequence
+before and after each workload. The loader verifies its map pins before
+removing them. A killed loader can leave map pins behind. In that case
+stop and reboot. The separate --load and --unload commands still support
+persistent attachments.
+
+The live menu enables ORCHESTRA_TIMING=1. It records the last 64 completed
+ticks and writes TIMING lines to stderr after worker shutdown. Option T
+shows the last run of each mode. The peak covers one whole tick from its
+scheduled wake to CSV output. Stage peaks are independent. The decision
+stage includes waiting for workers, including the planned half-tick wait
+in userspace mode. A late tick or incomplete trace prevents a clean PASS.
+For small groups the last ready worker wakes the waiting parent, which
+still checks each snapshot. The prepared bridge groups available replies
+without waiting for extra requests and re-reads scheduler state and owner
+through open sysfs files for every publication.
+
+Run bash recovery-vm after the build to test normal control loss,
+unexpected input, the attached timeout and forced loader exit inside
+an isolated virtual machine.
 
 ## How the live stream works
 
@@ -170,4 +197,4 @@ Neither diagnostic measures hardware latency or represents a real workload.
   it. Absolute sequence checks remain in place for other publishers.
 - QEMU can verify the loader, callbacks, cleanup and menu. Physical
   firmware, keyboard support and scheduling latency still need testing.
-  Stop on FAIL or STOP. Photograph each test, L and D before powering off.
+  Stop on WARN, FAIL or STOP. Photograph each test, L, T and D before powering off.
