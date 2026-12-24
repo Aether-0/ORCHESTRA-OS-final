@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <limits.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -196,8 +197,8 @@ static uint32_t signal_permille(double value) {
     return (uint32_t)llround(value * (double)BRIDGE_SIGNAL_SCALE);
 }
 
-static bool kernel_bridge_publish(kernel_bridge_session_t *session,
-                                  worker_state_t *worker, pid_t tid,
+static bool prepare_bridge_request(kernel_bridge_session_t *session,
+                                  struct bridge_stream_request *out, pid_t tid,
                                   int worker_index,
                                   const worker_snapshot_t *snapshot,
                                   const signal_payload_t *signal,
@@ -229,7 +230,6 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
             | (publish_signal ? BRIDGE_STREAM_F_PUBLISH_SIGNAL : 0u)
             | (require_signal ? BRIDGE_STREAM_F_REQUIRE_SIGNAL : 0u)
     };
-    struct bridge_stream_response response;
     uint32_t wire_action;
     uint64_t now = monotonic_ns();
 
@@ -270,38 +270,41 @@ static bool kernel_bridge_publish(kernel_bridge_session_t *session,
         if (target < 0) return false;
         request.target_cpu = (uint32_t)target;
     }
-    if (!fd_write_full(session->request_fd, &request, sizeof(request))
-        || !fd_read_full(session->response_fd, &response, sizeof(response))
-        || response.magic != BRIDGE_STREAM_MAGIC
-        || response.abi_version != ORCHESTRA_ABI_VERSION
-        || response.value_size != sizeof(response)
-        || response.sequence != request.sequence) {
+    *out = request;
+    return true;
+}
+
+static bool accept_bridge_response(kernel_bridge_session_t *session,
+                                   int *reply_status, int worker_index,
+                                   const struct bridge_stream_request *request,
+                                   const struct bridge_stream_response *response) {
+    if (response->magic != BRIDGE_STREAM_MAGIC
+        || response->abi_version != ORCHESTRA_ABI_VERSION
+        || response->value_size != sizeof(*response)
+        || response->sequence != request->sequence) {
         return false;
     }
     /* The first response can follow a previous controller session. From
      * then on the writer lock guarantees exactly one reservation per reply. */
-    if (!response.generation || (session->last_generation &&
+    if (!response->generation || (session->last_generation &&
         (session->last_generation == UINT64_MAX ||
-         response.generation != session->last_generation + 1u))) {
+         response->generation != session->last_generation + 1u))) {
         fprintf(stderr, "Invalid bridge generation %llu after %llu (status=%d)\n",
-                (unsigned long long)response.generation,
-                (unsigned long long)session->last_generation, response.status);
+                (unsigned long long)response->generation,
+                (unsigned long long)session->last_generation, response->status);
         return false;
     }
-    session->last_generation = response.generation;
-    atomic_store_explicit(&worker->kernel_publish_status, response.status,
-                          memory_order_relaxed);
-    atomic_store_explicit(&worker->kernel_publish_sequence,
-                          snapshot->accepted_sequence, memory_order_release);
-    if (response.status == BRIDGE_STREAM_SLEEP_ELAPSED &&
-        request.action == ORCHESTRA_ACTION_SLEEP && request.not_before_ns &&
-        request.not_before_ns <= monotonic_ns() && response.generation) {
+    session->last_generation = response->generation;
+    *reply_status = response->status;
+    if (response->status == BRIDGE_STREAM_SLEEP_ELAPSED &&
+        request->action == ORCHESTRA_ACTION_SLEEP && request->not_before_ns &&
+        request->not_before_ns <= monotonic_ns() && response->generation) {
         /* The nonzero worker status records that SLEEP was not accepted. */
         fprintf(stderr, "Bridge SLEEP elapsed, RUN published for worker %d\n",
                 worker_index);
         return true;
     }
-    return response.status == 0 && response.generation != 0;
+    return response->status == 0 && response->generation != 0;
 }
 
 bool publish_kernel_decisions(kernel_bridge_session_t *session,
@@ -313,9 +316,17 @@ bool publish_kernel_decisions(kernel_bridge_session_t *session,
                               const signal_payload_t *signal,
                               const coord_metrics_t *metrics,
                               uint64_t policy_generation) {
-    bool all_ok = true;
+    /* Bound both directions to one Linux pipe page, even for 64 workers.
+     * The bridge still validates and commits one ordered record at a time. */
+    enum { batch_limit = 8 };
+    struct bridge_stream_request requests[batch_limit];
+    struct bridge_stream_response responses[batch_limit];
+    _Static_assert(sizeof(requests) <= PIPE_BUF && sizeof(responses) <= PIPE_BUF,
+                   "bridge batch must fit in a pipe");
+    int indices[batch_limit];
     bool signal_published = false;
     worker_snapshot_t decisions[MAX_WORKERS];
+    int replies[MAX_WORKERS] = {0};
 
     if (workers->worker_count <= 0 || workers->worker_count > MAX_WORKERS)
         return false;
@@ -331,28 +342,53 @@ bool publish_kernel_decisions(kernel_bridge_session_t *session,
             return false;
         }
     }
-    for (int i = 0; i < workers->worker_count; ++i) {
-        if (decisions[i].exempt_rt) continue;
-        if (!kernel_bridge_publish(session, &workers->worker[i], pids[i], i,
-                                   &decisions[i], signal, metrics,
-                                   !signal_published, true,
-                                   frame_max_age_ns,
-                                   (uint32_t)atomic_load_explicit(
-                                       &bus->controller_state,
-                                       memory_order_relaxed),
-                                   (uint32_t)atomic_load_explicit(
-                                       &bus->policy_mode,
-                                       memory_order_relaxed),
-                                   policy_generation)) {
-            fprintf(stderr, "Bridge worker %d failed at frame %llu\n",
-                    i, (unsigned long long)frame_sequence);
-            all_ok = false;
-            break;
+    for (int i = 0; i < workers->worker_count;) {
+        size_t count = 0;
+        for (; i < workers->worker_count && count < batch_limit; ++i) {
+            if (decisions[i].exempt_rt) continue;
+            /* The absolute 35 ms sleep starts at submission. Do not queue
+             * it behind another map update or renew it after submission. */
+            if (count && decisions[i].action == ACT_SLEEP) break;
+            if (!prepare_bridge_request(session, &requests[count], pids[i], i,
+                    &decisions[i], signal, metrics, !signal_published, true,
+                    frame_max_age_ns,
+                    (uint32_t)atomic_load_explicit(&bus->controller_state, memory_order_relaxed),
+                    (uint32_t)atomic_load_explicit(&bus->policy_mode, memory_order_relaxed),
+                    policy_generation))
+                return false;
+            indices[count++] = i;
+            signal_published = true;
         }
-        signal_published = true;
+        if (!count) continue;
+        if (!fd_write_full(session->request_fd, requests, count * sizeof(*requests)) ||
+            !fd_read_full(session->response_fd, responses, count * sizeof(*responses))) {
+            fprintf(stderr, "Bridge I/O failed at frame %llu\n", (unsigned long long)frame_sequence);
+            return false;
+        }
+        for (size_t j = 0; j < count; ++j) {
+            int worker = indices[j];
+            if (!accept_bridge_response(session, &replies[worker], worker,
+                                         &requests[j], &responses[j])) {
+                fprintf(stderr, "Bridge worker %d failed at frame %llu\n",
+                        worker, (unsigned long long)frame_sequence);
+                return false;
+            }
+        }
     }
-    if (all_ok && !signal_published)
+    if (!signal_published) {
         fprintf(stderr, "No worker ready to publish frame %llu\n",
                 (unsigned long long)frame_sequence);
-    return all_ok && signal_published;
+        return false;
+    }
+
+    /* Wake the workers as one group after all readbacks. The kernel
+     * writes are sequential, and failed frames never receive a local ACK. */
+    for (int i = 0; i < workers->worker_count; ++i) {
+        if (decisions[i].exempt_rt) continue;
+        worker_state_t *w = &workers->worker[i];
+        atomic_store_explicit(&w->kernel_publish_status, replies[i], memory_order_relaxed);
+        atomic_store_explicit(&w->kernel_publish_sequence, frame_sequence, memory_order_release);
+    }
+    signal_runtime_event(&workers->reply_event);
+    return true;
 }

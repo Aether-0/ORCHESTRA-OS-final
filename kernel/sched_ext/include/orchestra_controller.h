@@ -45,9 +45,9 @@ static __always_inline void orchestra_controller_reset_bank(
     orchestra_controller_set_actuator(&bank->actuators[
         ORCH_ACTUATOR_CONSENSUS_BLEND], 0, 1000, 500, 50);
     orchestra_controller_set_actuator(&bank->actuators[
-        ORCH_ACTUATOR_MIGRATION_THRESHOLD], 0, 1000, 500, 50);
+        ORCH_ACTUATOR_MIGRATION_THRESHOLD], 0, 1000, ORCHESTRA_DEFAULT_MIGRATION_PERMILLE, 50);
     orchestra_controller_set_actuator(&bank->actuators[
-        ORCH_ACTUATOR_YIELD_THRESHOLD], 0, 1000, 600, 50);
+        ORCH_ACTUATOR_YIELD_THRESHOLD], 0, 1000, ORCHESTRA_DEFAULT_YIELD_PERMILLE, 50);
     orchestra_controller_set_actuator(&bank->actuators[
         ORCH_ACTUATOR_THROTTLE_DURATION], UINT64_C(100000),
         UINT64_C(1000000000), UINT64_C(10000000), UINT64_C(1000000));

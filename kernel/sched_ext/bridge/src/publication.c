@@ -107,8 +107,8 @@ int publish_directive(const struct options *opts,
         control.policy_mode;
     policy_generation = opts->policy_generation_set ?
         opts->policy_generation : control.policy_generation;
-    if (!resolve_identity(&maps, opts->target_tid, control.scheduler_epoch,
-                          &identity)) {
+    if (!publication_identity(opts, &maps, control.scheduler_epoch,
+                              &identity)) {
         fprintf(stderr, "TID %" PRIu32 " has no current kernel identity record\n",
                 opts->target_tid);
         result = EXIT_TASK;
@@ -251,8 +251,8 @@ int publish_directive(const struct options *opts,
         verify_control.scheduler_epoch != control.scheduler_epoch ||
         verify_control.last_generation != directive.generation ||
         verify_control.publisher_heartbeat_ns != now ||
-        !resolve_identity(&maps, opts->target_tid, control.scheduler_epoch,
-                          &identity_after) ||
+        !publication_identity(opts, &maps, control.scheduler_epoch,
+                              &identity_after) ||
         memcmp(&identity, &identity_after, sizeof(identity)) != 0) {
         int saved = errno;
         (void)bpf_delete_raw(maps.fd[MAP_DIRECTIVE], &identity);

@@ -2,6 +2,7 @@
 #include "../../kernel/sched_ext/bridge/orchestra_bridge.c"
 
 #include <assert.h>
+#include <sys/wait.h>
 
 static void test_checked_parsing(void)
 {
@@ -415,8 +416,35 @@ static void test_final_observation(void)
     assert(!await_execution(10, 11, &ticket, &t));
 }
 
+static void test_thread_lifetime(void)
+{
+    assert(!thread_handle_live(-1));
+    int ends[2];
+    assert(pipe(ends) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        char b;
+        close(ends[1]);
+        if (read(ends[0], &b, 1) != 0) _exit(1);
+        _exit(0);
+    }
+    close(ends[0]);
+    int fd = open_thread_handle((uint32_t)child);
+    if (fd >= 0)
+        assert(thread_handle_live(fd));
+    close(ends[1]);
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    if (fd >= 0) {
+        assert(!thread_handle_live(fd));
+        close(fd);
+    }
+}
+
 int main(void)
 {
+    test_thread_lifetime();
     test_final_observation();
     test_stream_resume();
     test_elapsed_stream_sleep();

@@ -45,7 +45,13 @@ struct stream_ticket {
     uint32_t published;
 };
 
+struct stream_binding {
+    struct orchestra_task_identity identity;
+    int pidfd;
+};
+
 struct options {
+    struct stream_binding *binding;
     struct stream_cursor *cursor;
     struct stream_ticket *ticket;
     bool status;

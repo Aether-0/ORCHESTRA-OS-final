@@ -3,6 +3,11 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
+#include <limits.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +16,31 @@
 #include "shared.h"
 #include "clock.h"
 #include "model_math.h"
+
+_Static_assert(sizeof(_Atomic uint32_t) == 4 && _Alignof(_Atomic uint32_t) >= 4,
+               "Linux shared futex requires an aligned 32-bit word");
+
+void signal_runtime_event(_Atomic uint32_t *word) {
+    atomic_fetch_add_explicit(word, 1u, memory_order_release);
+    (void)syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+}
+
+void wait_runtime_event(const _Atomic uint32_t *word, uint32_t seen,
+                        uint64_t deadline_ns) {
+    uint64_t now = monotonic_ns();
+    if (now >= deadline_ns) return;
+    /* Never wait indefinitely when the peer exits. FUTEX_PRIVATE_FLAG is
+     * invalid here because the mappings span several processes. */
+    uint64_t remaining = deadline_ns - now;
+    if (remaining > UINT64_C(100000000)) remaining = UINT64_C(100000000);
+    struct timespec pause = { .tv_nsec = (long)remaining };
+    if (syscall(SYS_futex, word, FUTEX_WAIT, seen, &pause, NULL, 0) == -1 &&
+        errno != EAGAIN && errno != EINTR && errno != ETIMEDOUT) {
+        /* Restricted environments may lack futex. Retain bounded polling. */
+        if (pause.tv_nsec > 500000) pause.tv_nsec = 500000;
+        (void)nanosleep(&pause, NULL);
+    }
+}
 
 static void initialize_signal_reader_diagnostics(signal_reader_diagnostics_t *diagnostics) {
     atomic_init(&diagnostics->read_attempts, 0);
@@ -70,6 +100,9 @@ void initialize_shared_state(signal_bus_t *bus, signal_reader_gates_t *gates,
     initialize_signal_publisher_diagnostics(&bus->diagnostics);
     atomic_init(&bus->consensus_lock, 0);
     atomic_init(&bus->stop, 0);
+    atomic_init(&bus->frame_event, 0);
+    atomic_init(&workers->progress_event, 0);
+    atomic_init(&workers->reply_event, 0);
     atomic_init(&bus->policy_mode, POLICY_MODE_TRAIN);
     atomic_init(&bus->controller_state, CONTROL_STATE_NORMAL);
     atomic_init(&bus->policy_update_allowed, 1);
@@ -147,6 +180,9 @@ bool shared_atomics_are_lock_free(signal_bus_t *bus,
                        && atomic_is_lock_free(&gates->access_state[slot].value);
     return selected_signal_publication_atomics_are_lock_free(&bus->publication)
         && gates_lock_free
+        && atomic_is_lock_free(&bus->frame_event)
+        && atomic_is_lock_free(&workers->progress_event)
+        && atomic_is_lock_free(&workers->reply_event)
         && atomic_is_lock_free(&bus->consensus_lock)
         && atomic_is_lock_free(&workers->worker[0].decision_version)
         && atomic_is_lock_free(&workers->worker[0].action)
@@ -324,22 +360,22 @@ static bool workers_completed_sequence(const worker_block_t *workers,
     return workers_at_sequence(workers, sequence, true);
 }
 
+static void wait_for_progress(const worker_block_t *workers, uint64_t sequence,
+                              uint64_t deadline_ns, bool require_action) {
+    while (!stop_requested() && monotonic_ns() < deadline_ns) {
+        uint32_t seen = atomic_load_explicit(&workers->progress_event, memory_order_acquire);
+        if (require_action ? workers_completed_sequence(workers, sequence)
+                           : workers_at_sequence(workers, sequence, false)) return;
+        wait_runtime_event(&workers->progress_event, seen, deadline_ns);
+    }
+}
+
 void wait_for_worker_decisions(const worker_block_t *workers,
                                uint64_t sequence, uint64_t deadline_ns) {
-    const struct timespec pause = {.tv_sec = 0, .tv_nsec = 500000};
-
-    while (!stop_requested() && monotonic_ns() < deadline_ns) {
-        if (workers_at_sequence(workers, sequence, false)) return;
-        (void)nanosleep(&pause, NULL);
-    }
+    wait_for_progress(workers, sequence, deadline_ns, false);
 }
 
 void wait_for_worker_sequence(const worker_block_t *workers,
                               uint64_t sequence, uint64_t deadline_ns) {
-    const struct timespec pause = {.tv_sec = 0, .tv_nsec = 500000};
-
-    while (!stop_requested() && monotonic_ns() < deadline_ns) {
-        if (workers_completed_sequence(workers, sequence)) return;
-        (void)nanosleep(&pause, NULL);
-    }
+    wait_for_progress(workers, sequence, deadline_ns, true);
 }

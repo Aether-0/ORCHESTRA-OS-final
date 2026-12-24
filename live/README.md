@@ -1,4 +1,4 @@
-# ORCHESTRA-OS live hardware test RC3
+# ORCHESTRA-OS live hardware test RC4
 
 This builds a disposable amd64 Linux environment for scheduler experiments.
 It starts with sched_ext disabled and offers three opt-in kernel trials.
@@ -24,7 +24,7 @@ mkdir -p "$build/src/orchestra"
 git archive HEAD -- . ':!archive' ':!artifacts' | tar -xf - -C "$build/src/orchestra"
 cd "$build"
 bash rebuild
-sha256sum out/ORCHESTRA-OS-RC3-amd64.iso
+sha256sum out/ORCHESTRA-OS-RC4-amd64.iso
 ```
 
 The standalone kit already has the build layout. Run `bash rebuild` in a
@@ -34,6 +34,37 @@ has rotated a package, put the matching Debian snapshot in the cache
 and retain the digest check. Build timestamps and filesystem identifiers
 vary. Compare the kernel, initramfs contents and scheduler binaries when
 checking a separate build.
+
+## How the live stream works
+
+Workers sleep on shared notification counters. A wakeup prompts another
+check of the sequence and deadline. The parent sends up to eight ordered
+records at a time. SLEEP starts a new batch so earlier map writes do not
+consume its 35 ms deadline. A frame receives a local acknowledgment after its
+replies validate. The writes in the kernel remain sequential. Earlier
+records may already be visible when a later record fails. In that case
+the test stops and discards any pending checkpoint.
+
+A session binds each worker to its initial TID, process ID and boot-time
+start timestamp. Where thread pidfds are supported, the bridge checks the
+handle and the scheduler identity map before and after each update.
+Elsewhere it repeats the procfs and map validation. Either path rejects
+an identity change. The 64-worker bound also applies without telemetry.
+
+In kernel evaluation an all-zero Q-table row has no learned preference.
+Tie-breaking takes the publisher state, allowed CPU count and default
+migration and yield thresholds into account. The live controller can
+still override this choice. Interpret the per-action denominators when
+comparing builds because the request distribution has changed.
+
+An empty deferred queue is checked again after 1 ms. Pending or unknown
+depth uses the 250 microsecond interval. The first arrival after an idle
+sample may wait for the next check plus kernel latency. A bridge SLEEP
+retains its absolute upper deadline when the controller adjusts deferral.
+The display reports the most recent fallback reason per generation and
+the number of matches for each requested action. It warns on unstable or
+expired publications. A failed timing check stays failed even if later
+kernel evidence is complete.
 
 ## Verify the result
 

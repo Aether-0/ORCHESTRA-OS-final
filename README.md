@@ -15,7 +15,7 @@ architecture study used simulation.
 The [experimental v2 service prototype](docs/architecture/FAIR_SERVICE.md)
 adds a weighted priority queue and a separate bounded adaptive variant.
 Run `make test-fair` for the unprivileged checks or `make fair-report`
-for the deterministic single-CPU model. The [RC3 live test](live/README.md)
+for the deterministic single-CPU model. The [RC4 live test](live/README.md)
 exercises all three variants on Linux 7.3.4 under QEMU. Physical hardware
 validation remains open. The default build keeps the original path.
 

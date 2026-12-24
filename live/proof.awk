@@ -85,7 +85,10 @@ $1=="OBS" {
     ++requests[int(($5-1)/4),$6]
     ++count[$3]
     fallback+=$11
+    ++requested[$6]
     if ($13==17) ++overrides
+    if ($13==11) ++unstable
+    if ($13==4) ++expired
     if ($14!=$6) ++changed
     ran=0
     for (i=0; i<5; ++i) {
@@ -94,7 +97,7 @@ $1=="OBS" {
         if (bit($7,i) && bit($8,i) && bit($9,i) && bit($10,i)) {
             ran=1
             ++action[i]
-            if (i==$6 && i==$14) { ++matched; if (i!=0) ++nonrun }
+            if (i==$6 && i==$14) { ++matched; ++exact[i]; if (i!=0) ++nonrun }
         }
     }
     if (ran) ++effective
@@ -110,6 +113,8 @@ END {
     if (hint_misses) printf "  Migration hint missed in %d generations   effective %d/%d\n",hint_misses,effective,frames*4
     printf "  Request matched %d/%d   bridge changed %d\n",matched,frames*4,changed
     printf "  Fallback seen %d   last reason was controller override %d\n",fallback,overrides
+    printf "  Last reason unstable %d   expired %d   other %d\n",unstable,expired,fallback-overrides-unstable-expired
+    printf "  Matched RUN %d/%d  SLEEP %d/%d  MIGRATE %d/%d  THROTTLE %d/%d  YIELD %d/%d\n",exact[0],requested[0],exact[1],requested[1],exact[2],requested[2],exact[3],requested[3],exact[4],requested[4]
     printf "  Observed RUN %d  SLEEP %d  MIGRATE %d  THROTTLE %d  YIELD %d",action[0],action[1],action[2],action[3],action[4]
     if (csvrows!=frames || abi!=1 || signals!=1 || totals!=1 || frames<27 || frames>31 ||
         workers!=4 || active!=4 || sequence!=frames || generation!=frames*4 ||
@@ -121,4 +126,5 @@ END {
     }
     if (!nonrun) exit 2
     if (hint_misses) exit 3
+    if (unstable || expired) exit 4
 }

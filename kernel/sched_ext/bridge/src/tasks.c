@@ -4,6 +4,9 @@
 #define _GNU_SOURCE
 #endif
 #include <ctype.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/syscall.h>
 #include <inttypes.h>
 #include <errno.h>
 #include <limits.h>
@@ -142,6 +145,63 @@ bool resolve_identity(const struct map_set *maps, uint32_t tid,
     identity->tgid = before.tgid;
     identity->tid = tid;
     identity->start_boottime_ns = record.start_boottime_ns;
+    return true;
+}
+
+/* Linux defines PIDFD_THREAD as O_EXCL. Older kernels reject this flag.
+ * A process-wide pidfd cannot stand in for a specific thread. */
+static int open_thread_handle(uint32_t tid)
+{
+#ifdef SYS_pidfd_open
+    return (int)syscall(SYS_pidfd_open, (pid_t)tid, O_EXCL);
+#else
+    (void)tid;
+    return -1;
+#endif
+}
+
+static bool thread_handle_live(int fd)
+{
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    return fd >= 0 && poll(&pfd, 1, 0) == 0;
+}
+
+bool publication_identity(const struct options *opts, const struct map_set *maps,
+                          uint64_t epoch, struct orchestra_task_identity *id)
+{
+    struct stream_binding *slot = opts->binding;
+    uint32_t tid = opts->target_tid;
+    if (!slot)
+        return resolve_identity(maps, tid, epoch, id);
+    if (!slot->identity.tid) {
+        /* Bind before the first full procfs snapshot so reuse during
+         * admission cannot silently switch the session to a new task. */
+        int fd = open_thread_handle(tid);
+        if (!resolve_identity(maps, tid, epoch, id) ||
+            (fd >= 0 && !thread_handle_live(fd))) {
+            if (fd >= 0)
+                close(fd);
+            return false;
+        }
+        slot->identity = *id;
+        slot->pidfd = fd;
+        return true;
+    }
+    if (slot->identity.tid != tid)
+        return false;
+    if (slot->pidfd < 0)
+        return resolve_identity(maps, tid, epoch, id) &&
+               memcmp(id, &slot->identity, sizeof(*id)) == 0;
+    /* Each side of the write still checks the exact kernel identity.
+     * A dead pidfd, a new epoch or a replaced TID invalidates the session. */
+    struct orchestra_pid_key key = { .tgid = slot->identity.tgid, .tid = tid };
+    struct bridge_identity_record record = {0};
+    if (bpf_lookup_raw(maps->fd[MAP_IDENTITY], &key, &record, 0) != 0 ||
+        record.scheduler_epoch != epoch ||
+        record.start_boottime_ns != slot->identity.start_boottime_ns ||
+        !thread_handle_live(slot->pidfd))
+        return false;
+    *id = slot->identity;
     return true;
 }
 

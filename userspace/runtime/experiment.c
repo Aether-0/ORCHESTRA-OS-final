@@ -272,6 +272,7 @@ int run_experiment(const run_options_t *opts) {
             continue;
         }
         tick = candidate_sequence;
+        signal_runtime_event(&bus->frame_event);
 
         /* The nominal timer can already be in the past when the frame
          * is published. Give both backends time relative to this frame.
