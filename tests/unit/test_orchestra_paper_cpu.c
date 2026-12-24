@@ -1944,6 +1944,18 @@ static bool test_bridge_evaluation_ties(void) {
     uint64_t rng = 42;
     signal_payload_t frame = { .cpu_now = 0.20, .decision_cpu = 0.25 };
     signal_payload_t sample = { .monotonic_ns = 123, .max_age_ns = 300000000 };
+    CHECK(idle_slot(2, 1, ACT_SLEEP, 0, 4, 0, 10));
+    CHECK(!idle_slot(2, 1, ACT_SLEEP, 1, 4, 0, 10));
+    CHECK(!idle_slot(2, 1, ACT_RUN, 0, 4, 0, 10));
+    CHECK(!idle_slot(10, 8, ACT_SLEEP, 0, 4, 0, 10));
+    CHECK(!idle_slot(3, 2, ACT_SLEEP, 1, 4, 0, 10));
+    CHECK(idle_slot(4, 3, ACT_SLEEP, 1, 4, 0, 10));
+    CHECK(!idle_slot(3, 2, ACT_SLEEP, 0, 1, 0, 10));
+    CHECK(!idle_slot(10, 9, ACT_SLEEP, 0, 4, 100, 99));
+    CHECK(!idle_slot(10, 9, ACT_SLEEP, 0, 4, 100, UINT64_MAX));
+    CHECK(!idle_slot(10, 9, ACT_SLEEP, 0, 4, 100, 5000099));
+    CHECK(idle_slot(10, 9, ACT_SLEEP, 0, 4, 100, 5000100));
+    CHECK(!idle_slot(10, 9, ACT_SLEEP, 0, 0, 100, 5000100));
     CHECK(frame_sleep_deadline(&sample) == 80000123);
     sample.max_age_ns = 150000000;
     CHECK(frame_sleep_deadline(&sample) == 40000123);

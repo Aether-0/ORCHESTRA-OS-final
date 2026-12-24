@@ -15,6 +15,8 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <time.h>
+#include "../../kernel/sched_ext/include/orchestra_fair.h"
 
 #include "workers.h"
 #include "actions.h"
@@ -51,6 +53,29 @@ static action_t greedy_action(const double qtable[QTABLE_SIZE], int state, uint6
         else if (fabs(q - best) <= 1e-12) candidates[n++] = a;
     }
     return (action_t)candidates[(int)(rng_uniform(rng) * n) % n];
+}
+
+/* Deferred service is repaid by CPU execution, never by waiting. Sample
+ * after acknowledgement so time before the debit cannot fund another
+ * request. The kernel owns the actual balance and the progress guard. */
+static uint64_t worker_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return UINT64_MAX;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static bool idle_slot(uint64_t sequence, uint64_t previous, uint32_t hint,
+                      int index, int count, uint64_t charged, uint64_t cpu) {
+    if (count < 1 || index < 0 || index >= count || hint != ACT_SLEEP ||
+        !sequence || !previous || sequence - 1 != previous)
+        return false;
+    /* Leave a service frame between idle slots. Handing off directly
+     * would flip two workers at once (one waking, another deferring). */
+    if (sequence % 2 || (sequence / 2 - 1) % (uint64_t)count != (uint64_t)index)
+        return false;
+    if (!charged) return true;
+    return cpu != UINT64_MAX && cpu >= charged &&
+           cpu - charged >= ORCH_FAIR_DEFER_NS / ORCH_FAIR_REPAY;
 }
 
 /* A zero row carries no learned preference. In kernel evaluation only,
@@ -173,6 +198,7 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
     int last_state = 0;
     action_t last_action = ACT_SLEEP;
     uint32_t prior_hint = ACT_RUN;
+    uint64_t last_defer_cpu = 0;
     bool have_transition = false;
     signal_payload_t last_good = {0};
     bool have_last_good = false;
@@ -235,7 +261,9 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                      * SLEEP. A learned row always retains precedence. */
                     signal_payload_t stable = frame;
                     if (frame.directive == ACT_SLEEP &&
-                        (prior_hint != ACT_SLEEP || transition_sequence + 1 != frame.sequence))
+                        !idle_slot(frame.sequence, transition_sequence, prior_hint,
+                                   worker_index, workers->worker_count, last_defer_cpu,
+                                   worker_cpu_ns()))
                         stable.directive = ACT_RUN;
                     prior_hint = frame.directive;
                     proposed = bridge_evaluation_action(ws->qtable, current_state, &stable,
@@ -320,6 +348,10 @@ static void adaptive_worker_loop(signal_bus_t *bus, signal_reader_gates_t *gates
                     == action_snapshot.accepted_sequence
                     && atomic_load_explicit(&ws->kernel_publish_status,
                                             memory_order_relaxed) == 0;
+                if (action_snapshot.action == ACT_SLEEP || action_snapshot.action == ACT_THROTTLE) {
+                    last_defer_cpu = worker_cpu_ns();
+                    if (!last_defer_cpu) last_defer_cpu = 1;
+                }
                 observation = (action_observation_t) {
                     .selected_action = action_snapshot.action,
                     .action_attempted = true,

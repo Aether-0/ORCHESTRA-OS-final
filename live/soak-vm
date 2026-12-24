@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Isolate callback accounting from host clock jitter.
+set -euo pipefail
+. ./env
+d=soak
+bash guest-base "$d"
+head -n 8 deadline-init >"$d/init"
+cat >> "$d/init" <<'INIT'
+mkdir -p /run/results
+cd /run/results
+export ORCHESTRA_OBSERVE=1
+dir=/opt/orchestra/2
+timeout -k 3 180 "$dir/orchestra_loader" --load "$dir/orchestra_sched.bpf.o" || poweroff -f
+echo "BEGIN SOAK"
+timeout -k 2 85 /bin/orchestra_paper_cpu --workers 4 --rt-exempt 0 --calibration 1 --duration 60 --mode orchestra --policy-mode evaluate --seed 42 --prepare-bridge --kernel-bridge /bin/orchestra_bridge >soak.csv 2>soak.log
+echo "SOAK RC=$?"
+timeout -k 2 10 orchestra_bridge --status >soak.status
+timeout -k 2 12 "$dir/orchestra_loader" --unload
+echo "UNLOAD $? $(cat /sys/kernel/sched_ext/state)"
+echo STATUS
+cat soak.status
+echo LOG
+cat soak.log
+echo ROWS
+cut -d, -f1-2,13-19,39-40,46-48,79 soak.csv
+echo 'END SOAK'
+dmesg |grep -Ei 'sched_ext|WARNING:|BUG:|Oops'|tail -12
+poweroff -f
+INIT
+chmod +x "$d/init"
+mkdir -p tests
+python3 pack.py "$d" >out/soak.cpio
+zstd -qf -3 out/soak.cpio -o out/soak.zst
+timeout 900s qemu-system-x86_64 -L "$R/vmdata" -machine q35,accel=tcg -cpu max -smp 1 \
+    -icount shift=2,align=off,sleep=on -m 2048 -display none -serial stdio -monitor none \
+    -nic none -no-reboot -kernel "$K/vmlinuz" -append "console=ttyS0,115200 loglevel=3 panic=1" \
+    -initrd out/soak.zst >tests/soak.serial
+python3 verify_soak.py tests/soak.serial
